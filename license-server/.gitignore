@@ -1,0 +1,3 @@
+# Local go build outputs — never commit binaries.
+/license-server
+/license-server.exe

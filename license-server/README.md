@@ -1,0 +1,124 @@
+# license-server — FengYu 循环授权配套授权服务器
+
+FengYu 客户端循环授权守卫（`fan.summer.fengyu.license.LicenseGuard` / `LicenseClient`）的配套签发服务器。纯 Go 标准库实现，零第三方依赖。
+
+## 协议
+
+```
+POST <path>                        默认 /v1/grant，必须与烧进客户端的 URL 路径一致
+Content-Type: application/json
+
+{"nonce":"<64 个十六进制字符，每次请求随机>",
+ "clientId":"<客户端稳定安装 id，可选；缺省时按来源 IP 归组>",
+ "machineCode":"<sha256(硬件标识)，可选；机器码封禁的匹配键>"}
+
+→ 200
+{"expiry":<epoch 毫秒>,"nonce":"<原样回显>","mac":"<hex>"}
+
+mac = hex(HMAC-SHA256(macKey, UTF-8("<nonce>:<expiryMillis>")))
+expiry = now + 授权期限（默认 720h = 30 天 = 每次授权 1 个月）
+```
+
+Java 客户端校验：回显一致（常量时间比较）+ MAC 正确 + `expiry > now`（并钳制 ≤ 31 天）。
+任何失败对客户端都是静默的"授权失败"，不会暴露原因（封禁的 403 也一样——被禁机器只会
+在下次续期失败后于授权到期时静默终止）。`clientId` 由客户端生成并持久化
+（`<运行时根>/license.client-id`，32 字节随机）；`machineCode` 由客户端启动时解算
+（macOS=IOPlatformUUID / Windows=MachineGuid / Linux=machine-id 链，SHA-256 归一化）。
+两者只用于签发台账与封禁匹配，不携带任何授权语义。
+
+## 机器码与封禁（反作弊）
+
+```bash
+license-server bans                       # 列出封禁名单
+license-server ban <机器码或clientId或IP> --note "cracked build #3"
+license-server unban <同一身份>
+license-server bans --json                # 机器可读
+```
+
+- 封禁按身份串匹配：请求的 **机器码 / clientId / 来源 IP** 任一命中即 403 拒绝续期；
+  按 clientId 封禁可同时封掉该安装，按机器码封禁可穿透"重装换 clientId"的规避。
+- 名单在 `bans.jsonl`（JSONL，`serve` 的 `--bans` 参数可改），**热重载**：改完即生效，
+  无需重启；被禁请求会记录在服务器日志（`reason=banned`），不进签发台账。
+- **生效时机**：客户端仅在授权剩余 <7 天或已过期时联系服务器，因此封禁在"下一次授权
+  交换"生效——已过期/首次安装立即死亡，仍持有有效授权的机器最迟在其授权到期时终止
+  （默认 720h 下最坏约 23 天）。想要更快的封禁传播，可在 serve 侧缩短 `--grant`
+  （如 `--grant 24h` → 客户端进入持续续期窗口，约每小时一次）。
+- **路径一致性**：`grants`/`ban`/`unban`/`bans` 默认读当前工作目录的
+  `grants.jsonl`/`bans.jsonl`——如果 serve 启动时传了自定义 `--ledger`/`--bans`，
+  查询与封禁命令必须传**同样的路径**，否则操作会落到另一份文件上（封禁看似生效实际
+  未生效）。
+
+## 密钥配对
+
+服务器与客户端必须使用**同一个** 32 字节 HMAC key：
+
+- 服务器：`--mac-key` 或环境变量 `FENGYU_LICENSE_MAC_KEY`（64 个小写十六进制字符）
+- 客户端：`FengYu/license-build.properties` 的 `license.mac-key`（gitignored）
+
+改 key 的完整流程：服务器换新 key 重启 → 客户端 properties 更新同一 key →
+`node scripts/license-regen.mjs` → 重打包 FengYu 模块。
+
+## 构建与运行
+
+### 启动签发服务（serve）
+
+```bash
+cd license-server
+go build -o license-server .
+
+# 本地测试（HTTP）
+FENGYU_LICENSE_MAC_KEY=<64 hex> ./license-server serve --listen 127.0.0.1:8443
+
+# 生产（TLS）
+FENGYU_LICENSE_MAC_KEY=<64 hex> ./license-server serve \
+  --listen :8443 --tls-cert fullchain.pem --tls-key privkey.pem
+```
+
+省略子命令等价于 `serve`（兼容原始单模式用法）。每次成功签发都会向 `--ledger`
+（默认 `grants.jsonl`，serve 工作目录，模式 0600）追加一行 JSON：
+
+```json
+{"ts":"2026-11-28T08:00:00Z","machine":"<机器码>","client":"<安装 id>","ip":"1.2.3.4","expiry":1798388448253,"nonce":"…"}
+```
+
+serve 参数：`--listen`、`--path`、`--mac-key`、`--grant`（Go duration，默认 `720h`；客户端侧上限 31 天）、
+`--rate-per-minute`（默认 30/IP）、`--burst`（默认 10/IP）、`--tls-cert`/`--tls-key`、
+`--ledger`（留空关闭记录）、`--bans`（留空关闭封禁）。SIGINT/SIGTERM 优雅停机。
+健康检查：`GET /healthz` → `ok`。
+
+### 查询客户端授权情况（grants）
+
+```bash
+license-server grants                       # 每个客户端一行：机器码/安装id/来源IP、授权次数、首/末授权时间、当前到期、active/expired
+license-server grants --client 3f9c2e       # 前缀匹配机器码/安装id/IP，列出该客户端全部签发历史（封禁前的取证入口）
+license-server grants --json                # 机器可读输出（含完整身份串）
+license-server grants --ledger /path/grants.jsonl
+```
+
+归组优先级：**机器码 > 安装 id > 来源 IP**——同一台机器重装（clientId 变了）会合并进
+同一行。表格中 64 位身份串显示为 16 位前缀，全量值用 `--json` 或 `--client` 明细查看；
+`--client` 查到的机器码即可直接用于 `license-server ban`。台账文件可以拷贝到任意机器
+上用 `grants` 查询，serve 运行中亦可随时读取/轮转（按行追加，reopen-per-write）。
+
+交叉验证金标向量（Go `server_test.go` 与 Java `LicenseClientTest` 双侧钉死）：
+
+```bash
+printf '%s' '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff:1767225600000' \
+  | openssl dgst -sha256 -mac HMAC -macopt hexkey:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+# = a8a8a5dd76d508fdd5f0c3fe036ccebb55e3f5f4d7588b6b281af4775b5e95b8
+```
+
+## 测试
+
+```bash
+go test ./... -count=1
+go vet ./...
+```
+
+## 部署注意事项
+
+- **端点对任何知晓 URL 的调用方都是开放的**（协议本身不含用户身份——按设计如此）。
+  若需要收紧，请在反向代理层做来源限制；服务器不做 X-Forwarded-For 信任，
+  限流以 TCP 对端 IP 为准（代理部署时全体共享代理 IP 的桶）。
+- 生产务必 HTTPS（直接 TLS 或代理终止）；服务器在纯 HTTP 下启动会打印 WARN。
+- 密钥只经 flag/环境变量注入，不落盘、不打日志；泄露即轮换（见上"密钥配对"）。

@@ -65,6 +65,8 @@ public final class HeadlessLauncher {
     private HeadlessLauncher() {}
 
     public static void main(String[] args) {
+        // Pre-Spring jar integrity gate — must precede everything else on sealed builds.
+        fan.summer.fengyu.startup.LicenseSealCheck.verify();
         configureDesktopPlatform(
                 Boolean.parseBoolean(System.getProperty("fengyu.desktop")),
                 System.getProperty("os.name", ""));

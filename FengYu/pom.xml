@@ -411,6 +411,25 @@
                             </arguments>
                         </configuration>
                     </execution>
+                    <!-- LicenseProtector (anti-crack): seals the license package's classes into an
+                         AES-256-GCM vault blob, removes their plain entries, and jarsigns the
+                         artifact — but ONLY on sealed builds (LicenseSeal.SEAL_ENABLED, i.e. a
+                         gitignored license-build.properties with a real endpoint + keystore).
+                         CI/placeholder builds pass through untouched. Runs after the union step
+                         and before launch4j (windows-exe profile) so the exe wraps the signed jar. -->
+                    <execution>
+                        <id>license-protect</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>java</goal>
+                        </goals>
+                        <configuration>
+                            <mainClass>fan.summer.fengyu.build.LicenseProtector</mainClass>
+                            <arguments>
+                                <argument>${project.build.directory}/${project.build.finalName}.jar</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
 

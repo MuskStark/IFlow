@@ -1,5 +1,12 @@
 import { type ChildProcess } from 'node:child_process'
 
+/**
+ * Exit code the backend uses when its recurring authorization guard terminates the
+ * process (Java `ExitCodes.LICENSE_TERMINATED`). The shell quits silently for this code
+ * — no error dialog — matching the guard's no-report contract.
+ */
+export const BACKEND_EXIT_LICENSE_TERMINATED = 3
+
 /** What the orchestrator does after the backend first boots. */
 export enum StartupAction {
   ShowWindow = 'ShowWindow',
@@ -55,6 +62,8 @@ export interface SupervisorConfig {
   expectedPort: number
   isShuttingDown: () => boolean
   onFatal: (message: string) => void
+  /** Invoked instead of `onFatal` for the backend's silent-termination exit code. */
+  onSilentExit: () => void
 }
 
 export function superviseSetupRestart(cfg: SupervisorConfig): () => void {
@@ -68,7 +77,11 @@ export function superviseSetupRestart(cfg: SupervisorConfig): () => void {
       if (stopped) return
       if (mode === 'app') {
         if (!cfg.isShuttingDown()) {
-          cfg.onFatal(`APP backend exited unexpectedly with code ${code}`)
+          if (code === BACKEND_EXIT_LICENSE_TERMINATED) {
+            cfg.onSilentExit()
+          } else {
+            cfg.onFatal(`APP backend exited unexpectedly with code ${code}`)
+          }
         }
         return
       }

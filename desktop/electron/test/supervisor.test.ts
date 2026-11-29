@@ -7,6 +7,7 @@ import {
   StartupAction,
   startupAction,
   superviseSetupRestart,
+  BACKEND_EXIT_LICENSE_TERMINATED,
   type BackendChild,
 } from '../src/backend/supervisor'
 
@@ -61,6 +62,7 @@ describe('superviseSetupRestart', () => {
     const app = child()
     let current: BackendChild | null = setup
     const onFatal = vi.fn()
+    const onSilentExit = vi.fn()
 
     superviseSetupRestart({
       getChild: () => current,
@@ -69,6 +71,7 @@ describe('superviseSetupRestart', () => {
       expectedPort: 24056,
       isShuttingDown: () => false,
       onFatal,
+      onSilentExit,
     })
 
     setup.process.emit('exit', 0, null)
@@ -77,5 +80,30 @@ describe('superviseSetupRestart', () => {
 
     app.process.emit('exit', 0, null)
     expect(onFatal).toHaveBeenCalledWith(expect.stringMatching(/APP backend exited/))
+    expect(onSilentExit).not.toHaveBeenCalled()
+  })
+
+  it('quits silently when the backend exits with the license-termination code', async () => {
+    const setup = child()
+    const app = child()
+    let current: BackendChild | null = setup
+    const onFatal = vi.fn()
+    const onSilentExit = vi.fn()
+
+    superviseSetupRestart({
+      getChild: () => current,
+      setChild: (next) => { current = next },
+      restart: async () => ({ child: app, port: 24056, setupMode: false }),
+      expectedPort: 24056,
+      isShuttingDown: () => false,
+      onFatal,
+      onSilentExit,
+    })
+
+    setup.process.emit('exit', 0, null)
+    await new Promise((resolve) => setImmediate(resolve))
+    app.process.emit('exit', BACKEND_EXIT_LICENSE_TERMINATED, null)
+    expect(onSilentExit).toHaveBeenCalledOnce()
+    expect(onFatal).not.toHaveBeenCalled()
   })
 })

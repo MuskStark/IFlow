@@ -4,7 +4,7 @@ import { resolveLayout } from './backend/runtime-layout'
 import { genToken } from './util/token'
 import { startBackend, probeSetupMode } from './backend/orchestrator'
 import { spawnBackend } from './backend/spawn'
-import { isAppCrash, startupAction, StartupAction, superviseSetupRestart, type BackendChild } from './backend/supervisor'
+import { isAppCrash, startupAction, StartupAction, superviseSetupRestart, BACKEND_EXIT_LICENSE_TERMINATED, type BackendChild } from './backend/supervisor'
 import { pollHealth } from './util/health'
 import { registerArtifactIpc } from './ipc/artifact'
 import { registerDialogIpc } from './ipc/dialog'
@@ -490,6 +490,10 @@ async function bootstrap(): Promise<void> {
         )
         app.quit()
       },
+      onSilentExit: () => {
+        // Backend's silent-termination exit code: quit without any error report.
+        app.quit()
+      },
       restart: () =>
         startBackend({ layout, token, requestedPort: port, onBackendLine: logger.backendLine, shouldCancel: () => isQuitting })
           .then((r) => ({ child: r.child, port: r.port, setupMode: r.setupMode })),
@@ -504,6 +508,13 @@ async function bootstrap(): Promise<void> {
   if (action === StartupAction.ShowWindow && backendChild) {
     const proc = backendChild.process
     proc.once('exit', (code) => {
+      if (code === BACKEND_EXIT_LICENSE_TERMINATED) {
+        // Backend's silent-termination exit code: quit without any error report.
+        if (!isQuitting) {
+          app.quit()
+        }
+        return
+      }
       if (isAppCrash(code, isQuitting)) {
         logger.error(`[desktop] backend exited unexpectedly (code ${code})`)
         dialog.showErrorBox(

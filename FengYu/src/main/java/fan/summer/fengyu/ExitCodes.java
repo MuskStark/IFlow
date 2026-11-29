@@ -13,4 +13,12 @@ public final class ExitCodes {
 
     /** Fatal startup error. */
     public static final int FATAL = 1;
+
+    /**
+     * The recurring authorization guard terminated the process after an expired grant
+     * could not be re-authorized (authorization server unreachable). The desktop shell
+     * recognizes this code and quits silently — no error dialog — matching the guard's
+     * no-report contract; any other supervisor treats it as an ordinary fatal exit.
+     */
+    public static final int LICENSE_TERMINATED = 3;
 }

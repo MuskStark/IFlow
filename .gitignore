@@ -114,3 +114,9 @@ __pycache__/
 
 # Local review-evidence capture (logs, probes) — archive outside the repo.
 review-evidence-*/
+
+# License guard build-time configuration — the plaintext endpoint must never enter git.
+/FengYu/license-build.properties
+
+# License jar-signing keystore (owner-only; private key must never enter git).
+/FengYu/license-signing.*

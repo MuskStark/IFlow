@@ -26,9 +26,19 @@ class ExcelSplitterTest {
             for (int i = 0; i < regions.length; i++) {
                 Row r = s1.createRow(i + 1); r.createCell(0).setCellValue(regions[i]); r.createCell(1).setCellValue(i);
             }
+            // Dropdown (数据有效性) on the "v" column: every split mode must carry this over.
+            DataValidationHelper vh = s1.getDataValidationHelper();
+            DataValidation dvAlpha = vh.createValidation(
+                    vh.createExplicitListConstraint(new String[]{"是", "否"}),
+                    new org.apache.poi.ss.util.CellRangeAddressList(1, 99, 1, 1));
+            s1.addValidationData(dvAlpha);
             Sheet s2 = wb.createSheet("Beta");
             s2.createRow(0).createCell(0).setCellValue("name");
             s2.createRow(1).createCell(0).setCellValue("x");
+            DataValidation dvBeta = s2.getDataValidationHelper().createValidation(
+                    s2.getDataValidationHelper().createExplicitListConstraint(new String[]{"x", "y"}),
+                    new org.apache.poi.ss.util.CellRangeAddressList(1, 9, 0, 0));
+            s2.addValidationData(dvBeta);
             wb.write(fos);
         }
     }
@@ -98,6 +108,76 @@ class ExcelSplitterTest {
                 assertNotNull(wb.getSheet("Alpha"), "split sheet missing in " + out.getFileName());
                 assertNotNull(wb.getSheet("Beta"), "copy-all sheet missing in " + out.getFileName());
             }
+        }
+    }
+
+    // ---- dropdown (data validation) preservation across all three split modes ----
+
+    private static DataValidation firstValidation(Workbook wb, String sheetName) {
+        Sheet sheet = wb.getSheet(sheetName);
+        assertNotNull(sheet, "sheet " + sheetName + " missing");
+        List<? extends DataValidation> dvs = sheet.getDataValidations();
+        return dvs.isEmpty() ? null : dvs.get(0);
+    }
+
+    private static void assertKeptDropdown(DataValidation dv, int expectedColumn, String... expectedValues) {
+        assertNotNull(dv, "data validation (dropdown) was not carried into the split output");
+        assertEquals(DataValidationConstraint.ValidationType.LIST, dv.getValidationConstraint().getValidationType());
+        String f1 = dv.getValidationConstraint().getFormula1();
+        for (String v : expectedValues) {
+            assertTrue(f1.contains(v), "list value '" + v + "' missing from formula " + f1);
+        }
+        var regions = dv.getRegions().getCellRangeAddresses();
+        assertEquals(1, regions.length);
+        assertEquals(expectedColumn, regions[0].getFirstColumn(), "validation column remapped incorrectly");
+        assertEquals(expectedColumn, regions[0].getLastColumn());
+    }
+
+    @Test
+    void bySheetKeepsDropdown() throws Exception {
+        SplitConfig c = new SplitConfig();
+        c.sourceFile = src;
+        c.analysisResult = ExcelSplitter.analyze(src);
+        c.mode = SplitConfig.SplitMode.BY_SHEET;
+        c.outputDir = Files.createDirectories(tmp.resolve("out-dv-sheet"));
+        new ExcelSplitter(c, null).split();
+        try (Workbook wb = WorkbookFactory.create(c.outputDir.resolve("Alpha.xlsx").toFile())) {
+            assertKeptDropdown(firstValidation(wb, "Alpha"), 1, "是", "否");
+        }
+    }
+
+    @Test
+    void byColumnKeepsDropdown() throws Exception {
+        SplitConfig c = new SplitConfig();
+        c.sourceFile = src;
+        c.analysisResult = ExcelSplitter.analyze(src);
+        c.mode = SplitConfig.SplitMode.BY_COLUMN;
+        c.splitSheet = "Alpha";
+        c.splitColumnIndex = 0;
+        c.outputDir = Files.createDirectories(tmp.resolve("out-dv-col"));
+        new ExcelSplitter(c, null).split();
+        for (String group : new String[]{"east", "west"}) {
+            try (Workbook wb = WorkbookFactory.create(c.outputDir.resolve("in_" + group + ".xlsx").toFile())) {
+                assertKeptDropdown(firstValidation(wb, "Alpha"), 1, "是", "否");
+            }
+        }
+    }
+
+    @Test
+    void complexSplitKeepsDropdownOnSplitAndCopiedSheets() throws Exception {
+        SplitConfig c = new SplitConfig();
+        c.sourceFile = src;
+        c.analysisResult = ExcelSplitter.analyze(src);
+        c.mode = SplitConfig.SplitMode.COMPLEX;
+        c.outputDir = Files.createDirectories(tmp.resolve("out-dv-complex"));
+        c.complexEntries = List.of(
+                new ComplexSplitEntry("in.xlsx", "Alpha", 1, 1),
+                new ComplexSplitEntry("in.xlsx", "Beta", -1, -1)
+        );
+        new ExcelSplitter(c, null).split();
+        try (Workbook wb = WorkbookFactory.create(c.outputDir.resolve("in_east.xlsx").toFile())) {
+            assertKeptDropdown(firstValidation(wb, "Alpha"), 1, "是", "否");
+            assertKeptDropdown(firstValidation(wb, "Beta"), 0, "x", "y");
         }
     }
 

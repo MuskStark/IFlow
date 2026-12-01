@@ -220,6 +220,106 @@ public class ExcelSplitter {
         }
     }
 
+    /**
+     * Source column → output column for the FesodSheet-written files: {@code buildRows} lays
+     * cells out densely in {@code headerMap}'s sorted key order, so a validation living on
+     * source column {@code k} lands on the position of {@code k} within that ordering. Columns
+     * absent from the header map produce no output column, and validations referencing them
+     * are dropped by the copy helper.
+     */
+    private static Map<Integer, Integer> columnRemap(Map<Integer, String> headerMap) {
+        List<Integer> sortedKeys = new ArrayList<>(new TreeMap<>(headerMap).keySet());
+        Map<Integer, Integer> map = new HashMap<>();
+        for (int i = 0; i < sortedKeys.size(); i++) {
+            map.put(sortedKeys.get(i), i);
+        }
+        return map;
+    }
+
+    /**
+     * Opens a read-only POI view of the source file when any of {@code sheetNames} carries
+     * data validations; returns {@code null} when none do (the caller then skips all dropdown
+     * post-processing and never pays the DOM load). Probe failures degrade to {@code null} —
+     * a split must not die because dropdown copying could not be prepared.
+     */
+    private Workbook openSourceIfValidated(List<String> sheetNames) {
+        Workbook wb = null;
+        try {
+            wb = WorkbookFactory.create(config.sourceFile.toFile(), null, true);
+            boolean any = false;
+            for (String name : sheetNames) {
+                Sheet s = wb.getSheet(name);
+                if (s != null && !s.getDataValidations().isEmpty()) {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any) {
+                wb.close();
+                wb = null;
+            }
+        } catch (Exception probeFailure) {
+            logger.warn("could not inspect the source for data validations; dropdowns will not be copied: {}",
+                    probeFailure.toString());
+            if (wb != null) {
+                try { wb.close(); } catch (IOException ignored) { }
+                wb = null;
+            }
+        }
+        return wb;
+    }
+
+    /** Quiet closer for the optional POI source view. */
+    private static void closeQuietly(Workbook wb) {
+        if (wb != null) {
+            try { wb.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    /**
+     * Post-processing pass for the FesodSheet streaming writes: those writers rebuild the
+     * sheet from scratch and never carry data validations (dropdowns), so the freshly written
+     * file is reopened with POI and the source sheet's validations are copied onto it, columns
+     * remapped through {@code columnMap}. The file is rewritten only when something was added.
+     * A failure here degrades to a warning — a dropdown-copying problem must not kill (or
+     * trigger cleanup of) an otherwise successful split.
+     */
+    private void applyValidations(Workbook srcWb, String sheetName, Path out, Map<Integer, Integer> columnMap) {
+        Sheet srcSheet = srcWb.getSheet(sheetName);
+        if (srcSheet == null || srcSheet.getDataValidations().isEmpty()) {
+            return;
+        }
+        Workbook outWb = null;
+        try {
+            outWb = WorkbookFactory.create(out.toFile());
+            Sheet outSheet = outWb.getSheet(sheetName);
+            if (outSheet == null) {
+                outSheet = outWb.getSheetAt(0);
+            }
+            int added = ExcelUtil.copyDataValidations(srcSheet, outSheet, columnMap);
+            if (added > 0) {
+                // POI serializes an edited workbook by copying unchanged parts from the zip it
+                // was opened from — writing back into the same file truncates that source and
+                // produces a zero-byte archive. Save to a sibling temp file and swap atomically.
+                Path tmp = out.resolveSibling(out.getFileName() + ".dvtmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp.toFile())) {
+                    outWb.write(fos);
+                }
+                Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception copyFailure) {
+            logger.warn("could not copy data validations into {}: {}", out.getFileName(), copyFailure.toString());
+        } finally {
+            // Changes were persisted via the explicit temp-file write above; close() would save
+            // the package again (over the live file), so discard it via revert().
+            if (outWb instanceof org.apache.poi.xssf.usermodel.XSSFWorkbook xssf) {
+                xssf.getPackage().revert();
+            } else if (outWb != null) {
+                try { outWb.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
     private SplitResult splitBySheet() throws Exception {
         List<String> sheets = (config.selectedSheets != null && !config.selectedSheets.isEmpty())
                 ? config.selectedSheets
@@ -230,6 +330,11 @@ public class ExcelSplitter {
         List<Path> outputs = new ArrayList<>();
         OutputPlan plan = new OutputPlan();
         NoModelDataListener listener = new NoModelDataListener();
+        // Dropdowns survive the split. The FesodSheet streaming writer rebuilds each sheet from
+        // scratch and drops data validations, so every output is post-processed with POI — but
+        // the POI source view is only loaded when the source actually carries validations
+        // (whole-workbook DOM load is expensive on large files).
+        Workbook srcWb = openSourceIfValidated(sheets);
 
         try (ExcelReader reader = FesodSheet.read(config.sourceFile.toFile()).build()) {
             for (int i = 0; i < sheets.size(); i++) {
@@ -255,6 +360,9 @@ public class ExcelSplitter {
                         .sheet(sheetName)
                         .head(buildHeaders(headerMap))
                         .doWrite(buildRows(headerMap, rows));
+                if (srcWb != null) {
+                    applyValidations(srcWb, sheetName, out, columnRemap(headerMap));
+                }
 
                 outputs.add(out);
                 listener.clear();
@@ -263,6 +371,8 @@ public class ExcelSplitter {
             // A failed/cancelled run must not leave partial outputs that look complete.
             plan.deleteCreated();
             throw e;
+        } finally {
+            closeQuietly(srcWb);
         }
 
         onProgress(1.0, msgs.format("ex.progress.done"));
@@ -306,6 +416,10 @@ public class ExcelSplitter {
         int total = groups.size();
         AtomicInteger current = new AtomicInteger(0);
         List<Path> outputs = Collections.synchronizedList(new ArrayList<>());
+        // Same dropdown contract as splitBySheet: load the POI source view only when the split
+        // sheet actually carries validations. The view is read-only and shared by the parallel
+        // writers; each post-processor touches only its own output file.
+        Workbook srcWb = openSourceIfValidated(List.of(sheetName));
 
         int threads = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
         ForkJoinPool pool = new ForkJoinPool(threads);
@@ -322,6 +436,9 @@ public class ExcelSplitter {
                             .sheet(sheetName)
                             .head(buildHeaders(headerMap))
                             .doWrite(buildRows(headerMap, e.getValue()));
+                    if (srcWb != null) {
+                        applyValidations(srcWb, sheetName, out, columnRemap(headerMap));
+                    }
                     outputs.add(out);
                     int n = current.incrementAndGet();
                     onProgress((double) n / total, msgs.format("ex.progress.writing", key));
@@ -342,6 +459,7 @@ public class ExcelSplitter {
             throw e;
         } finally {
             pool.shutdown();
+            closeQuietly(srcWb);
         }
 
         onProgress(1.0, msgs.format("ex.progress.done"));
@@ -426,6 +544,9 @@ public class ExcelSplitter {
                         Row templateRow = srcSheet.getRow(task.cfg().headerIndex());
                         ExcelUtil.writeDataRowsToSheet(tgtSheet, tgtWb, templateRow,
                                 task.cfg().headerIndex(), task.rows());
+                        // Complex split keeps the source grid (identity columns), so the
+                        // dropdowns ride along at their original positions.
+                        ExcelUtil.copyDataValidations(srcSheet, tgtSheet, null);
                     }
                     try (FileOutputStream fos = new FileOutputStream(outPath.toFile())) {
                         tgtWb.write(fos);

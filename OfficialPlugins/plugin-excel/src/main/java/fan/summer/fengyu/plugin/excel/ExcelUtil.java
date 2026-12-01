@@ -3,6 +3,7 @@ package fan.summer.fengyu.plugin.excel;
 import fan.summer.fengyu.sdk.PluginMessages;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.ss.util.CellRangeAddressList;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -283,7 +284,145 @@ public class ExcelUtil {
      * @param targetWorkbook already-open target Workbook (in memory)
      */
     public static void copySheetToWorkbook(Sheet sourceSheet, Workbook targetWorkbook) {
-        copySheetRows(sourceSheet, targetWorkbook, sourceSheet.getSheetName(), sourceSheet.getLastRowNum());
+        Sheet targetSheet = copySheetRows(sourceSheet, targetWorkbook, sourceSheet.getSheetName(), sourceSheet.getLastRowNum());
+        // Whole-sheet copies keep the dropdowns: validations apply to the same rows/columns.
+        copyDataValidations(sourceSheet, targetSheet, null);
+    }
+
+    // ==================== Data Validation (dropdown) copying ====================
+
+    /** Matches {@code Sheet2!A1} or {@code 'My Sheet'!A1} sheet references inside a validation formula. */
+    private static final java.util.regex.Pattern SHEET_REF = java.util.regex.Pattern.compile("(?:'([^']*)'|([A-Za-z_][A-Za-z0-9_.]*))!");
+
+    /**
+     * Copies the data validations (dropdowns, 数据有效性) of {@code sourceSheet} into
+     * {@code targetSheet}, remapping the validated column positions through {@code columnMap}.
+     *
+     * <p>{@code columnMap} translates source column indexes to target column indexes; pass
+     * {@code null} for an identity mapping (target keeps the source grid). Rows are kept at
+     * their source positions — split outputs preserve the header row structure, so a
+     * validation region that starts at the first data row stays aligned. Region columns
+     * missing from {@code columnMap} (columns the split drops) are skipped; a validation
+     * left with no surviving region is dropped entirely.
+     *
+     * <p>A validation whose formula references a sheet or named range that does not exist
+     * in the target workbook is skipped rather than copied: Excel treats such dangling
+     * references as damage and offers to "repair" the file. Explicit literal lists are
+     * always self-contained and always copied.
+     *
+     * @param sourceSheet sheet holding the original validations
+     * @param targetSheet sheet in the (possibly different) target workbook to receive them
+     * @param columnMap   source column → target column, or {@code null} for identity
+     * @return the number of validations added to the target sheet
+     */
+    public static int copyDataValidations(Sheet sourceSheet, Sheet targetSheet, Map<Integer, Integer> columnMap) {
+        List<? extends DataValidation> validations = sourceSheet.getDataValidations();
+        if (validations.isEmpty()) {
+            return 0;
+        }
+        DataValidationHelper helper = targetSheet.getDataValidationHelper();
+        int added = 0;
+        for (DataValidation dv : validations) {
+            DataValidationConstraint constraint = dv.getValidationConstraint();
+            if (!formulaResolvable(constraint.getFormula1(), targetSheet.getWorkbook())
+                    || !formulaResolvable(constraint.getFormula2(), targetSheet.getWorkbook())) {
+                logger.debug("skipping validation: formula references a sheet/range absent from the target workbook");
+                continue;
+            }
+            DataValidationConstraint rebuilt = rebuildConstraint(helper, constraint);
+            if (rebuilt == null) {
+                continue;
+            }
+            CellRangeAddressList regions = remapRegions(dv.getRegions(), columnMap);
+            if (regions == null) {
+                continue;
+            }
+            DataValidation copy = helper.createValidation(rebuilt, regions);
+            copy.setEmptyCellAllowed(dv.getEmptyCellAllowed());
+            copy.setShowErrorBox(dv.getShowErrorBox());
+            copy.setShowPromptBox(dv.getShowPromptBox());
+            copy.setSuppressDropDownArrow(dv.getSuppressDropDownArrow());
+            if (dv.getErrorBoxTitle() != null || dv.getErrorBoxText() != null) {
+                copy.createErrorBox(dv.getErrorBoxTitle(), dv.getErrorBoxText());
+            }
+            if (dv.getPromptBoxTitle() != null || dv.getPromptBoxText() != null) {
+                copy.createPromptBox(dv.getPromptBoxTitle(), dv.getPromptBoxText());
+            }
+            targetSheet.addValidationData(copy);
+            added++;
+        }
+        return added;
+    }
+
+    /**
+     * Rebuilds {@code constraint} through {@code helper} so the new validation is owned by the
+     * target workbook (constraints are workbook-agnostic value holders, but XSSF writes the
+     * rebuilt constraint's formulas into the target sheet's own XML — the POI copy-safety way).
+     * Returns {@code null} for constraint types this plugin does not reproduce.
+     */
+    private static DataValidationConstraint rebuildConstraint(DataValidationHelper helper, DataValidationConstraint c) {
+        String f1 = c.getFormula1();
+        String f2 = c.getFormula2();
+        return switch (c.getValidationType()) {
+            case DataValidationConstraint.ValidationType.LIST -> {
+                // POI stores explicit lists as a quoted "a,b,c" literal; anything else is a range/formula.
+                if (f1 != null && f1.startsWith("\"") && f1.endsWith("\"")) {
+                    yield helper.createExplicitListConstraint(f1.substring(1, f1.length() - 1).split(",", -1));
+                }
+                yield helper.createFormulaListConstraint(f1);
+            }
+            case DataValidationConstraint.ValidationType.DATE -> helper.createDateConstraint(c.getOperator(), f1, f2, null);
+            case DataValidationConstraint.ValidationType.TIME -> helper.createTimeConstraint(c.getOperator(), f1, f2);
+            case DataValidationConstraint.ValidationType.DECIMAL, DataValidationConstraint.ValidationType.INTEGER ->
+                    helper.createNumericConstraint(c.getValidationType(), c.getOperator(), f1, f2);
+            case DataValidationConstraint.ValidationType.TEXT_LENGTH -> helper.createTextLengthConstraint(c.getOperator(), f1, f2);
+            case DataValidationConstraint.ValidationType.FORMULA -> helper.createCustomConstraint(f1);
+            default -> null;
+        };
+    }
+
+    /**
+     * True when a validation formula can live in {@code workbook}: explicit quoted lists are
+     * self-contained; sheet-qualified references require that sheet to exist; bare names are
+     * named ranges and require a matching defined name; plain literals/cell refs pass. {@code null}
+     * formulas (half of an unused operator pair) pass.
+     */
+    private static boolean formulaResolvable(String formula, Workbook workbook) {
+        if (formula == null || formula.isBlank() || formula.startsWith("\"")) {
+            return true;
+        }
+        var sheetMatcher = SHEET_REF.matcher(formula);
+        if (sheetMatcher.find()) {
+            String name = sheetMatcher.group(1) != null ? sheetMatcher.group(1) : sheetMatcher.group(2);
+            return workbook.getSheet(name) != null;
+        }
+        // No sheet qualification — a bare identifier is a named range.
+        String trimmed = formula.trim();
+        if (trimmed.matches("[A-Za-z_][A-Za-z0-9_.]*")) {
+            return workbook.getName(trimmed) != null;
+        }
+        return true;
+    }
+
+    /**
+     * Rebuilds {@code regions} with columns translated through {@code columnMap} ({@code null}
+     * = identity). Locations whose column does not map are dropped; a fully-dropped region
+     * returns {@code null}.
+     */
+    private static CellRangeAddressList remapRegions(CellRangeAddressList regions, Map<Integer, Integer> columnMap) {
+        if (regions == null) {
+            return null;
+        }
+        CellRangeAddressList out = new CellRangeAddressList();
+        for (CellRangeAddress addr : regions.getCellRangeAddresses()) {
+            Integer first = columnMap == null ? addr.getFirstColumn() : columnMap.get(addr.getFirstColumn());
+            Integer last = columnMap == null ? addr.getLastColumn() : columnMap.get(addr.getLastColumn());
+            if (first == null || last == null || first > last) {
+                continue;
+            }
+            out.addCellRangeAddress(new CellRangeAddress(addr.getFirstRow(), addr.getLastRow(), first, last));
+        }
+        return out.countRanges() == 0 ? null : out;
     }
 
     // ==================== Private Helper Methods ====================
@@ -343,7 +482,7 @@ public class ExcelUtil {
      *                       {@code lastRowNum} is used as the upper bound if this value
      *                       exceeds it
      */
-    private static void copySheetRows(Sheet sourceSheet, Workbook targetWorkbook,
+    private static Sheet copySheetRows(Sheet sourceSheet, Workbook targetWorkbook,
                                       String targetSheetName, int endRowIndex) {
         Sheet targetSheet = targetWorkbook.createSheet(targetSheetName);
         copyColumnWidths(sourceSheet, targetSheet);
@@ -361,6 +500,7 @@ public class ExcelUtil {
         }
 
         copyMergedRegions(sourceSheet, targetSheet, actualEnd);
+        return targetSheet;
     }
 
     private static void copyCells(Row srcRow, Row dstRow,

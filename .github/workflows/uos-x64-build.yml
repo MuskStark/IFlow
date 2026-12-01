@@ -1,0 +1,177 @@
+# Manual UOS (统信) build for the iFlow customer distribution.
+#
+# Unlike fengyu-release.yml this workflow:
+#   - is workflow_dispatch-only (no tags, no release, no asset publishing — artifacts only),
+#   - bakes the recurring license guard: the gitignored license-build.properties and the
+#     signing keystore arrive as base64 secrets and are decoded before the shaded-jar build,
+#     so FengYu/target/FengYu-*.jar comes out SEALED (LicenseProtector + jarsigner) exactly
+#     like the local customer builds,
+#   - targets the UOS variant only (AppImage + deb, bundled JRE via build-jre.sh).
+#
+# Prereqs (one-time, via `gh secret set`):
+#   LICENSE_PROPERTIES_B64 = base64 of FengYu/license-build.properties
+#   LICENSE_KEYSTORE_B64   = base64 of FengYu/license-signing.jks
+#
+# NOTE on arch: x64 covers Zhaoxin/Hygon 信创 boxes; pass arch=arm64 for Kunpeng/Phytium
+# (the ARM runner jlinks a native aarch64 JRE, so no cross-compile needed).
+name: uos-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Architecture to build (x64 = Zhaoxin/Hygon, arm64 = Kunpeng/Phytium)'
+        required: false
+        default: 'x64'
+        type: choice
+        options:
+          - x64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  uos:
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Enable corepack (pinned Yarn 4)
+        run: corepack enable
+
+      - name: Set up Node 24.18.0
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.18.0'
+          cache: yarn
+          cache-dependency-path: |
+            frontend/yarn.lock
+            desktop/electron/yarn.lock
+            toolchain/cli/yarn.lock
+            toolchain/ui/yarn.lock
+
+      - name: Set up JDK 21 (Temurin, runner-native)
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Read app version
+        id: version
+        run: echo "version=$(sed -n 's/^-Drevision=\(.*\)$/\1/p' .mvn/maven.config | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Decode license build secrets
+        env:
+          LICENSE_PROPERTIES_B64: ${{ secrets.LICENSE_PROPERTIES_B64 }}
+          LICENSE_KEYSTORE_B64: ${{ secrets.LICENSE_KEYSTORE_B64 }}
+        run: |
+          test -n "$LICENSE_PROPERTIES_B64" || { echo "secret LICENSE_PROPERTIES_B64 is not set" >&2; exit 1; }
+          test -n "$LICENSE_KEYSTORE_B64"   || { echo "secret LICENSE_KEYSTORE_B64 is not set" >&2; exit 1; }
+          printf '%s' "$LICENSE_PROPERTIES_B64" | base64 -d > FengYu/license-build.properties
+          printf '%s' "$LICENSE_KEYSTORE_B64" | base64 -d > FengYu/license-signing.jks
+          # The regen fingerprint must match the committed generated sources; the keystore must
+          # be readable with the configured password, or the sealed build would ship unsigned.
+          node scripts/license-regen.mjs
+          keytool -list -keystore FengYu/license-signing.jks -storepass "$(sed -n 's/^license.signing-storepass=//p' FengYu/license-build.properties)" | grep 'iflow-license'
+
+      # Build the shaded app JAR with the SPA baked in (sealing + signing happen inside the
+      # Maven build via the LicenseProtector exec step when SEAL_ENABLED=true).
+      - name: Build frontend (browser SPA)
+        run: |
+          corepack yarn install --immutable
+          corepack yarn run build
+        working-directory: frontend
+
+      - name: Build official plugin toolchain
+        run: |
+          corepack yarn install --immutable
+          corepack yarn run build
+        working-directory: toolchain/ui
+
+      - name: Install Java SDK + devkit to local Maven repo
+        run: ./mvnw -B -pl toolchain/sdk-java,toolchain/devkit-java -am install -DskipTests
+
+      - name: Install plugin CLI deps
+        run: corepack yarn install --immutable
+        working-directory: toolchain/cli
+
+      - name: Install plugin dev-kit deps
+        run: corepack yarn install --immutable
+        working-directory: toolchain/dev
+
+      - name: Build official plugins (.fyp)
+        run: |
+          for plugin in markdown excel email offlinepython; do
+            node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
+          done
+
+      - name: Build sealed shaded JAR
+        run: |
+          ./mvnw -B -am package -Drevision="${{ steps.version.outputs.version }}" -DskipTests -pl FengYu
+          test -f "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar"
+          # Sealed-build assertions: the vault blob and the manifest seal attribute must exist,
+          # and the jar must verify against the signing keystore.
+          jar tf "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar" | grep -q '^static/index.html'
+          jar tf "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar" | grep -q '^META-INF/fengyu/license.bin'
+          unzip -p "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar" META-INF/MANIFEST.MF | grep -q 'FengYu-License-Seal'
+          jarsigner -verify "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar"
+
+      # Desktop bundle (same recipe as the release workflow's desktop job).
+      - name: Build frontend (desktop SPA)
+        run: |
+          corepack yarn install --immutable
+          FENGYU_DESKTOP_BUILD=1 corepack yarn run build
+        working-directory: frontend
+
+      - name: Stage frontend SPA for the Electron bundle
+        run: |
+          rm -rf desktop/electron/frontend-dist
+          cp -R frontend/dist desktop/electron/frontend-dist
+
+      - name: Install desktop deps + build TypeScript
+        run: |
+          corepack yarn install --immutable
+          corepack yarn run verify:frontend-dist
+          corepack yarn run build:ts
+        working-directory: desktop/electron
+
+      - name: Stage runtime resources
+        run: |
+          mkdir -p desktop/electron/resources/binaries/plugins
+          cp "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar" desktop/electron/resources/binaries/FengYu.jar
+          for plugin_dir in OfficialPlugins/plugin-*/dist; do
+            for archive in "${plugin_dir}"/*-"${{ steps.version.outputs.version }}".fyp; do
+              cp "$archive" "${archive}.sha256" desktop/electron/resources/binaries/plugins/
+            done
+          done
+
+      - name: Generate bundled JRE (runner-native arch)
+        run: |
+          desktop/electron/scripts/build-jre.sh \
+            desktop/electron/resources/binaries/FengYu.jar \
+            desktop/electron/resources/jre
+
+      - name: Build UOS bundle (AppImage + deb)
+        working-directory: desktop/electron
+        env:
+          ARCH_FLAG: ${{ inputs.arch == 'arm64' && '--arm64' || '--x64' }}
+        run: npx electron-builder --linux "$ARCH_FLAG" --publish never --config electron-builder.uos.yml
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          cp desktop/dist-electron-uos/*.AppImage out/
+          cp desktop/dist-electron-uos/*.deb out/
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          ls -lh out
+
+      - name: Upload UOS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: iflow-uos-${{ inputs.arch }}
+          path: out/**
+          if-no-files-found: error
+          retention-days: 30

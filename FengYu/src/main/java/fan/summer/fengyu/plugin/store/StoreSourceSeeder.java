@@ -33,7 +33,7 @@ public class StoreSourceSeeder implements ApplicationRunner {
     public synchronized void seed() {
         if (catalogUrl.isBlank()) return;
         try {
-            registry.addSource("FengYu Default", StoreSourceType.FENGYU, catalogUrl);
+            registry.addSource("iFlow Default", StoreSourceType.FENGYU, catalogUrl);
             log.info("Seeded default FengYu store source ({})", catalogUrl);
         } catch (IllegalStateException already) {
             // already seeded — fine

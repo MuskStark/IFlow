@@ -3,14 +3,14 @@
 #
 # Usage: scripts/package-web-release.sh VERSION JAR PLUGIN_DIR OUTPUT_DIR
 #   VERSION     — full version string, e.g. 4.0.0-alpha.1
-#   JAR         — path to the shaded FengYu jar (renamed to Infinia.jar in the archive)
+#   JAR         — path to the shaded FengYu jar (renamed to iFlow.jar in the archive)
 #   PLUGIN_DIR  — directory containing the official .fyp packages + .fyp.sha256 sidecars
-#   OUTPUT_DIR  — where the Infinia-<version>-web.{zip,tar.gz} archives are written
+#   OUTPUT_DIR  — where the iFlow-<version>-web.{zip,tar.gz} archives are written
 #
 # Produces:
-#   <OUTPUT_DIR>/Infinia-<VERSION>-web.zip
-#   <OUTPUT_DIR>/Infinia-<VERSION>-web.tar.gz
-# Both contain: Infinia.jar, run.sh (executable), run.bat, README.md,
+#   <OUTPUT_DIR>/iFlow-<VERSION>-web.zip
+#   <OUTPUT_DIR>/iFlow-<VERSION>-web.tar.gz
+# Both contain: iFlow.jar, run.sh (executable), run.bat, README.md,
 #               plugins/*.fyp, and plugins/*.fyp.sha256
 # Fails unless all four official plugin IDs and valid checksum sidecars are present.
 set -euo pipefail
@@ -66,14 +66,14 @@ for id in "${OFFICIAL_PLUGINS[@]}"; do
 done
 
 STAGE="$(mktemp -d)"
-PKG="Infinia-$VERSION-web"
+PKG="iFlow-$VERSION-web"
 DEST="$STAGE/$PKG"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p "$DEST/plugins"
 
 # Backend jar (uniform name), launchers, docs.
-cp "$JAR" "$DEST/Infinia.jar"
+cp "$JAR" "$DEST/iFlow.jar"
 cp "$TEMPLATE/run.sh"   "$DEST/run.sh"
 cp "$TEMPLATE/run.bat"  "$DEST/run.bat"
 cp "$TEMPLATE/README.md" "$DEST/README.md"

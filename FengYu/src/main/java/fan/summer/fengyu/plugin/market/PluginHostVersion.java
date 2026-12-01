@@ -31,7 +31,7 @@ public final class PluginHostVersion {
         if ("Dev".equals(current)) return;
         if (!SemanticVersionRange.includes(range, current)) {
             throw new IllegalArgumentException(
-                "Plugin requires FengYu " + range + " but the running host is " + current);
+                "Plugin requires iFlow " + range + " but the running host is " + current);
         }
     }
 }

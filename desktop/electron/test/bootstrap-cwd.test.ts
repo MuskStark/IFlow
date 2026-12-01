@@ -24,7 +24,7 @@ describe('bootstrapWorkingDirectory (P1-9 packaged cwd anchor)', () => {
     const result = bootstrapWorkingDirectory({
       isPackaged: false,
       platform: 'win32',
-      exePath: '/Apps/Infinia/Infinia.exe',
+      exePath: '/Apps/iFlow/iFlow.exe',
       userDataPath: '/anchor',
       cwd: () => '/some/dir',
       chdir,
@@ -39,19 +39,19 @@ describe('bootstrapWorkingDirectory (P1-9 packaged cwd anchor)', () => {
     const result = bootstrapWorkingDirectory({
       isPackaged: true,
       platform: 'darwin',
-      userDataPath: '/Users/a/Library/Application Support/Infinia',
+      userDataPath: '/Users/a/Library/Application Support/iFlow',
       cwd: () => '/',
       chdir,
       mkdir,
     })
     expect(result).toEqual({
       changed: true,
-      directory: '/Users/a/Library/Application Support/Infinia',
+      directory: '/Users/a/Library/Application Support/iFlow',
       fallbackUsed: false,
     })
     // chdir requires the target to exist: userData must be materialized first.
-    expect(mkdir).toHaveBeenCalledWith('/Users/a/Library/Application Support/Infinia')
-    expect(chdir).toHaveBeenCalledWith('/Users/a/Library/Application Support/Infinia')
+    expect(mkdir).toHaveBeenCalledWith('/Users/a/Library/Application Support/iFlow')
+    expect(chdir).toHaveBeenCalledWith('/Users/a/Library/Application Support/iFlow')
   })
 
   it('does nothing when the cwd already IS userData (re-launch in place)', () => {
@@ -123,8 +123,8 @@ describe('bootstrapWorkingDirectory (P1-9 packaged cwd anchor)', () => {
 describe('bootstrapWorkingDirectory (Windows executable-directory anchor)', () => {
   // Platform-neutral absolute paths: the `win32` gate is a plain platform check, and the
   // module's path math must stay host-separator-consistent (vitest also runs on macOS/Linux).
-  const exeDir = '/Apps/Infinia'
-  const exePath = `${exeDir}/Infinia.exe`
+  const exeDir = '/Apps/iFlow'
+  const exePath = `${exeDir}/iFlow.exe`
   const newRoot = join(exeDir, '.fengyu')
   const staging = `${newRoot}.migrating`
   const userDataPath = '/Users/a/AppData/Roaming/fengyu-desktop'

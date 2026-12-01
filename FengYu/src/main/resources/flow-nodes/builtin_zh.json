@@ -61,13 +61,13 @@
       "json": {
         "title": "JSON 文本",
         "help": "可以直接粘贴，也可以用 🔗 引用上游节点输入或输出。",
-        "examples": ["{\"name\":\"蜂语\",\"version\":4}"]
+        "examples": ["{\"name\":\"智流平台\",\"version\":4}"]
       }
     },
     "outputs": {
       "result": {
         "title": "格式化结果",
-        "examples": ["{\n  \"name\": \"蜂语\",\n  \"version\": 4\n}"]
+        "examples": ["{\n  \"name\": \"智流平台\",\n  \"version\": 4\n}"]
       }
     }
   }

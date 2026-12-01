@@ -379,8 +379,8 @@ async function bootstrap(): Promise<void> {
     if (/spawn.*java|ENOENT/i.test(msg)) {
       dialog.showErrorBox(
         'Java not found',
-        'FengYu requires Java 21+ on your PATH. Please install a JRE (https://adoptium.net) ' +
-          'or use the Infinia build that bundles a JRE.',
+        'iFlow requires Java 21+ on your PATH. Please install a JRE (https://adoptium.net) ' +
+          'or use the iFlow build that bundles a JRE.',
       )
     } else {
       dialog.showErrorBox('Failed to start backend', msg)
@@ -457,8 +457,8 @@ async function bootstrap(): Promise<void> {
     child.kill()
     dialog.showErrorBox(
       'Backend stopped',
-      `The FengYu backend did not become ready.\n${err instanceof Error ? err.message : String(err)}\n\n` +
-        'Please relaunch Infinia. If the problem persists, check the logs at ' +
+      `The iFlow backend did not become ready.\n${err instanceof Error ? err.message : String(err)}\n\n` +
+        'Please relaunch iFlow. If the problem persists, check the logs at ' +
         '<program working directory>/.fengyu/logs/.',
     )
     app.quit()
@@ -486,7 +486,7 @@ async function bootstrap(): Promise<void> {
         logger.error(`FATAL: ${m}`)
         dialog.showErrorBox(
           'Backend stopped',
-          `${m}\n\nThe app cannot continue. Please relaunch Infinia and check the logs if the problem persists.`,
+          `${m}\n\nThe app cannot continue. Please relaunch iFlow and check the logs if the problem persists.`,
         )
         app.quit()
       },
@@ -519,8 +519,8 @@ async function bootstrap(): Promise<void> {
         logger.error(`[desktop] backend exited unexpectedly (code ${code})`)
         dialog.showErrorBox(
           'Backend stopped',
-          'The FengYu backend exited unexpectedly. The app cannot continue. ' +
-            'Please relaunch Infinia. If the problem persists, check the logs at ' +
+          'The iFlow backend exited unexpectedly. The app cannot continue. ' +
+            'Please relaunch iFlow. If the problem persists, check the logs at ' +
             '<program working directory>/.fengyu/logs/.',
         )
         app.quit()
@@ -557,8 +557,8 @@ app.whenReady().then(() => {
     try {
       dialog.showErrorBox(
         'Startup failed',
-        `Infinia failed to start and must close.\n${err instanceof Error ? err.message : String(err)}\n\n` +
-          'Please relaunch Infinia. If the problem persists, check the logs at ' +
+        `iFlow failed to start and must close.\n${err instanceof Error ? err.message : String(err)}\n\n` +
+          'Please relaunch iFlow. If the problem persists, check the logs at ' +
           '<program working directory>/.fengyu/logs/.',
       )
     } catch {

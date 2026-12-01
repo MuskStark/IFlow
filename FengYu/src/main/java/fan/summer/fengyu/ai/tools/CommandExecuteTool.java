@@ -348,7 +348,7 @@ public class CommandExecuteTool implements ApprovalRequiredTool {
             if (!truncated()) return prefix.toString();
             long omitted = totalChars - headLimit - tail.length();
             return prefix.substring(0, Math.min(headLimit, prefix.length()))
-                    + "\n... [FengYu omitted " + omitted + " characters] ...\n"
+                    + "\n... [iFlow omitted " + omitted + " characters] ...\n"
                     + tail;
         }
 

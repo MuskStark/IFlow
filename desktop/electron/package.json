@@ -2,9 +2,9 @@
   "name": "fengyu-desktop",
   "private": true,
   "version": "4.0.5",
-  "description": "FengYu/Infinia desktop shell (Electron)",
-  "author": "FengYu",
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "description": "iFlow desktop shell (Electron)",
+  "author": "iFlow",
+  "homepage": "https://github.com/MuskStark/FengYu4.0",
   "main": "dist/main.js",
   "scripts": {
     "build:ts": "tsc -p tsconfig.json",

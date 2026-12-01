@@ -14,7 +14,7 @@ const { t } = useI18n()
   <div class="cx-bootgate" role="status" :aria-label="t('boot.waiting')">
     <div class="cx-bootgate__brand">
       <span class="cx-bootgate__name">{{ t('brand') }}</span>
-      <span class="cx-bootgate__sub">Infinia · FengYu</span>
+      <span class="cx-bootgate__sub">iFlow · 智流平台</span>
     </div>
     <div class="cx-bootgate__progress" aria-hidden="true">
       <span class="cx-bootgate__bar" />

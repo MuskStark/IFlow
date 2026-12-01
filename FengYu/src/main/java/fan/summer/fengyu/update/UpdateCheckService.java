@@ -29,7 +29,7 @@ public class UpdateCheckService {
     /** System property set only by the portable launcher scripts (run.sh/run.bat). */
     static final String PORTABLE_PROPERTY = "fengyu.update.portable";
 
-    private static final String PORTABLE_ASSET_NAME = "Infinia.jar";
+    private static final String PORTABLE_ASSET_NAME = "iFlow.jar";
     private static final int RELEASE_NOTES_MAX = 4000;
 
     private final JsonMapper json = JsonMapper.builder().findAndAddModules().build();
@@ -55,7 +55,7 @@ public class UpdateCheckService {
             @Value("${fengyu.store.allow-private-network:false}") boolean storeAllowPrivateNetwork,
             @Value("${fengyu.updates.cache-ttl-seconds:600}") long cacheTtlSeconds) {
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-        this.repo = repo == null ? "MuskStark/FengYu" : repo.trim();
+        this.repo = repo == null ? "MuskStark/FengYu4.0" : repo.trim();
         // 内网镜像地址（如 http://10.0.0.5:8088）。默认空 → 走 GitHub。
         // 配了就只走该地址（内网机器不连 GitHub），避免每次检查都等 GitHub 超时。
         this.apiBase = apiBase == null ? "" : apiBase.trim().replaceAll("/+$", "");
@@ -98,11 +98,11 @@ public class UpdateCheckService {
     }
 
     private UpdateInfo fetchLatest() {
-        // The Settings 升级渠道 now points at the Infinia Store (it replaced the FY-Proxy
+        // The Settings 升级渠道 now points at the iFlow Store (it replaced the FY-Proxy
         // distribution center), whose compat mirror distributes desktop artifacts only — the
         // Windows portable ZIP for the Electron updater. Desktop requests never reach this
         // backend service (they use Electron IPC); reject a configured channel here so portable
-        // Web cannot report an update whose required Infinia.jar is unavailable on it.
+        // Web cannot report an update whose required iFlow.jar is unavailable on it.
         //
         // The Settings override is a self-hosted-store channel and shares the posture gate of
         // StoreEndpointProvider: with the self-hosted posture off (neither the launch property

@@ -6,13 +6,13 @@ export type SplashLocale = 'zh' | 'en'
 
 export const MESSAGES: Record<SplashLocale, Record<SplashStage, string>> = {
   zh: {
-    'spawning': '正在启动蜂语…',
+    'spawning': '正在启动智流平台…',
     'port-ready': '正在初始化服务…',
     'health-ready': '正在加载工作区…',
     'loading-ui': '即将就绪',
   },
   en: {
-    'spawning': 'Starting FengYu…',
+    'spawning': 'Starting iFlow…',
     'port-ready': 'Initializing service…',
     'health-ready': 'Loading workspace…',
     'loading-ui': 'Almost ready',
@@ -20,8 +20,8 @@ export const MESSAGES: Record<SplashLocale, Record<SplashStage, string>> = {
 }
 
 export const BRAND: Record<SplashLocale, { name: string; sub: string }> = {
-  zh: { name: '蜂语', sub: 'Infinia · FengYu' },
-  en: { name: 'Infinia', sub: 'FengYu · 蜂语' },
+  zh: { name: '智流平台', sub: 'iFlow' },
+  en: { name: 'iFlow', sub: '智流平台' },
 }
 
 /**

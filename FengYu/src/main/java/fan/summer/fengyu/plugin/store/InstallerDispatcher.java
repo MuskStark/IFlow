@@ -115,7 +115,7 @@ public class InstallerDispatcher {
 
     private void installFengyu(UnifiedCatalogEntry entry, boolean confirmPermissionEscalation) {
         if (!(entry.sourceRef() instanceof UnifiedCatalogEntry.ZipUrlSource zip))
-            throw new IllegalArgumentException("FengYu entry has no download URL: " + entry.uid());
+            throw new IllegalArgumentException("iFlow entry has no download URL: " + entry.uid());
         Path staging = null;
         try {
             // P2-13: download FIRST, read the package's REAL manifest id, and key the update gate
@@ -146,7 +146,7 @@ public class InstallerDispatcher {
             // generic 500 "internal error" hid the reason from the store UI.
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException("FengYu install failed: " + entry.uid(), e);
+            throw new RuntimeException("iFlow install failed: " + entry.uid(), e);
         } finally {
             if (staging != null) {
                 try {
@@ -215,7 +215,7 @@ public class InstallerDispatcher {
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException("FengYu uninstall failed: " + entry.uid(), e);
+            throw new RuntimeException("iFlow uninstall failed: " + entry.uid(), e);
         }
     }
 
@@ -252,7 +252,7 @@ public class InstallerDispatcher {
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
-            throw new RuntimeException("FengYu setEnabled failed: " + entry.uid(), e);
+            throw new RuntimeException("iFlow setEnabled failed: " + entry.uid(), e);
         }
     }
 }

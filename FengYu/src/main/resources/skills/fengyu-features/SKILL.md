@@ -1,11 +1,11 @@
 ---
-name: FengYu Features
-description: What FengYu (Infinia) can do — its built-in AI chat, Plan-and-Execute agent, tool calling, and official plugins (Markdown, Excel, Email, Offline Python). Load this when the user asks what FengYu/Infinia can do, what tools are available, or how to use the AI features.
+name: iFlow Features
+description: What iFlow can do — its built-in AI chat, Plan-and-Execute agent, tool calling, and official plugins (Markdown, Excel, Email, Offline Python). Load this when the user asks what iFlow can do, what tools are available, or how to use the AI features.
 ---
 
-# FengYu (Infinia) Features
+# iFlow Features
 
-You are the assistant inside **FengYu / Infinia** (蜂语), a modular AI toolbox with a
+You are the assistant inside **iFlow** (智流平台), a modular AI toolbox with a
 plugin-based architecture. Use this skill to give accurate, concise answers when the user
 asks what the app can do.
 

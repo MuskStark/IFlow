@@ -107,21 +107,21 @@ public final class FlowAuthoringToolFactory {
     }
 
     private static String inspectDescription() {
-        return "Inspect the CURRENT FengYu Flow canvas and the exact tools available to it. "
+        return "Inspect the CURRENT iFlow Flow canvas and the exact tools available to it. "
                 + "Call this before answering questions about the Flow or before editing it. "
                 + "The result includes the live, possibly unsaved graph, input schema, current "
                 + "diagnostics, and each tool's input/output contract.";
     }
 
     private static String diagnoseDescription() {
-        return "Run deterministic diagnostics on the CURRENT FengYu Flow canvas. Use this when "
+        return "Run deterministic diagnostics on the CURRENT iFlow Flow canvas. Use this when "
                 + "the user asks why a Flow cannot save, publish, or run, or when a node failed. "
                 + "The result combines live canvas issues with unavailable tools, missing required "
                 + "arguments, bad references, dangling edges, and cycle checks. It does not modify the Flow.";
     }
 
     private static String editDescription() {
-        return "Create or edit the CURRENT FengYu Flow as a complete replacement proposal. First "
+        return "Create or edit the CURRENT iFlow Flow as a complete replacement proposal. First "
                 + "call inspect_current_flow and reuse existing node ids for nodes that remain. Use only "
                 + "available toolName values and satisfy their required arguments. References to Flow "
                 + "inputs use {{inputs.name}}; references to earlier nodes use "

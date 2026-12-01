@@ -227,13 +227,13 @@ jobs:
         run: scripts/e2e-smoke.sh
 
       - name: Stage the runtime JAR (uniform name)
-        run: cp "FengYu/target/FengYu-${VERSION}.jar" staging/Infinia.jar
+        run: cp "FengYu/target/FengYu-${VERSION}.jar" staging/iFlow.jar
 
       - name: Upload runtime JAR
         uses: actions/upload-artifact@v4
         with:
           name: runtime-jar
-          path: staging/Infinia.jar
+          path: staging/iFlow.jar
           if-no-files-found: error
 
       - name: Upload official plugins
@@ -254,7 +254,7 @@ jobs:
 
   # ==========================================================================
   # Web — assemble + smoke-test the portable Web distribution.
-  # Produces Infinia-<version>-web.{zip,tar.gz}.
+  # Produces iFlow-<version>-web.{zip,tar.gz}.
   # ==========================================================================
   web:
     needs: [setup, build-runtime]
@@ -283,9 +283,9 @@ jobs:
       - name: Assemble Web archive
         run: |
           mkdir -p out/plugins
-          cp inputs/Infinia.jar out/Infinia.jar
+          cp inputs/iFlow.jar out/iFlow.jar
           cp inputs/*.fyp inputs/*.fyp.sha256 out/plugins/
-          scripts/package-web-release.sh "$VERSION" out/Infinia.jar out/plugins out
+          scripts/package-web-release.sh "$VERSION" out/iFlow.jar out/plugins out
 
       - name: Smoke-test the Web archive
         run: scripts/test-web-release.sh "out/Infinia-${VERSION}-web.zip"
@@ -428,7 +428,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p desktop/electron/resources/binaries/plugins
-          cp inputs/Infinia.jar desktop/electron/resources/binaries/FengYu.jar
+          cp inputs/iFlow.jar desktop/electron/resources/binaries/FengYu.jar
           cp inputs/*.fyp inputs/*.fyp.sha256 desktop/electron/resources/binaries/plugins/
           ls -R desktop/electron/resources/binaries
 
@@ -556,7 +556,7 @@ jobs:
           while IFS= read -r -d '' file; do
             cp "$file" "release-files/$(basename "$file")"
           done < <(find artifacts -type f \( \
-            -name 'Infinia.jar' -o \
+            -name 'iFlow.jar' -o \
             -name '*.zip' -o -name '*.tar.gz' -o \
             -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' -o \
             -name '*.msi' -o \
@@ -612,7 +612,7 @@ jobs:
             `Infinia-4.0.0-linux-x64.deb`).
 
             - **Windows** — `*-win-x64-setup.exe` (installer) and `*-win-x64-portable.zip`
-              (extract the archive, then run `Infinia.exe`; no installation or startup-time
+              (extract the archive, then run `iFlow.exe`; no installation or startup-time
               self-extraction).
             - **macOS** — `*-mac-arm64.dmg` (Apple Silicon only).
             - **Linux** — `*-linux-x64.AppImage` (single-file) and `*-linux-x64.deb` (Debian/Ubuntu).
@@ -622,7 +622,7 @@ jobs:
               external Java needed.
             - **`Infinia-*`** (no `-JRE` suffix) — smaller download; requires **Java 21+** on `PATH`.
 
-            **UOS (统信)** — `Infinia-UOS-*-linux-x64.AppImage` + `.deb`: JRE-based, self-contained,
+            **UOS (统信)** — `iFlow-UOS-*-linux-x64.AppImage` + `.deb`: JRE-based, self-contained,
             and runs with the Chromium sandbox disabled (`no-sandbox`) so non-root UOS users — where
             every OS-level sandbox is forbidden — can launch it directly.
 
@@ -636,7 +636,7 @@ jobs:
             wizard initializes the local datasource.
 
             ### Fat JAR
-            `Infinia.jar` — `java -jar Infinia.jar` (Java 21 required).
+            `iFlow.jar` — `java -jar iFlow.jar` (Java 21 required).
 
             ### Java 21
             - Windows: [Adoptium](https://adoptium.net/)

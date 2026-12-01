@@ -26,7 +26,7 @@ export function createTray(win: BrowserWindow, onQuit: () => void): Tray {
   const size = process.platform === 'darwin' ? 22 : 16
   const image = source.resize({ width: size, height: size })
   tray = new Tray(image)
-  tray.setToolTip('FengYu')
+  tray.setToolTip('iFlow')
 
   const menu = Menu.buildFromTemplate([
     { label: 'Show', click: () => { win.show(); win.focus() } },

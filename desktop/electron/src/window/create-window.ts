@@ -138,7 +138,7 @@ export function createMainWindow(opts: CreateWindowOptions): BrowserWindow {
   void opts.token
 
   const win = new BrowserWindow({
-    title: 'FengYu',
+    title: 'iFlow',
     width: 1280,
     height: 820,
     minWidth: 960,

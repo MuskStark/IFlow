@@ -56,7 +56,7 @@
     "weekday6": "周六",
     "weekday7": "周日"
   },
-  "brand": "蜂语FengYu",
+  "brand": "智流平台",
   "notFound": {
     "title": "页面不存在",
     "hint": "您访问的页面不存在或已被移动。",
@@ -74,7 +74,7 @@
   "source": {
     "official": "官方",
     "third_party": "第三方",
-    "fengyu": "蜂语",
+    "fengyu": "智流平台",
     "claude": "Claude",
     "codex": "Codex",
     "grok": "Grok"
@@ -97,7 +97,7 @@
     "untitled": "新对话",
     "about": "关于",
     "primaryNavigation": "主导航",
-    "store": "Infinia 商店",
+    "store": "iFlow 商店",
     "resize": "调整侧边栏宽度"
   },
   "account": {
@@ -113,8 +113,8 @@
     "localAccount": "本地账户",
     "defaultName": "用户",
     "signedIn": "已登录",
-    "signIn": "登录 Infinia 账号",
-    "signInHint": "登录会在系统浏览器中打开 Infinia 商店完成授权，授权完成后自动返回这里。",
+    "signIn": "登录 iFlow 账号",
+    "signInHint": "登录会在系统浏览器中打开 iFlow 商店完成授权，授权完成后自动返回这里。",
     "signInPending": "浏览器已打开，完成授权后自动返回…",
     "signOut": "退出登录",
     "menuFor": "{name} 的用户菜单",
@@ -235,7 +235,7 @@
       "noResultsHint": "请尝试其他搜索词或筛选条件。",
       "description": "说明",
       "liveConnection": "实时连接诊断",
-      "liveConnectionHint": "保存后 FengYu 会立即连接服务，并在返回前刷新工具列表。",
+      "liveConnectionHint": "保存后智流平台会立即连接服务，并在返回前刷新工具列表。",
       "toolsHint": "从实时 MCP 会话发现的工具。",
       "searchTools": "搜索工具",
       "notConnected": "服务未连接",
@@ -317,7 +317,7 @@
     "computerUseDisabledShort": "已停用",
     "computerUseUnavailableShort": "不可用",
     "computerUseHint": "让 AI 查看屏幕并驱动鼠标/键盘来操作你的应用（截图 → 操作 → 验证）。每个输入动作仍会在对话中请求你的批准。",
-    "computerUseUnavailable": "屏幕控制当前不可用：{reason}。macOS 需在系统设置中授予蜂语“屏幕录制”与“辅助功能”权限后重启应用。",
+    "computerUseUnavailable": "屏幕控制当前不可用：{reason}。macOS 需在系统设置中授予智流平台“屏幕录制”与“辅助功能”权限后重启应用。",
     "computerUseConfirm": "允许 AI 控制屏幕（移动鼠标、输入、点击）吗？每个输入动作执行前仍需在对话中获得你的批准。",
     "pluginDbSection": "数据库隔离",
     "pluginDbSectionHint": "声明 'database' 权限的插件将获得独立的 DB 用户与 schema。每个插件在访问其数据库前需要单独授权。",
@@ -331,7 +331,7 @@
     "updateChannelSection": "更新通道",
     "updateProxyUrl": "升级渠道地址",
     "save": "保存",
-    "updateProxyUrlHint": "生产环境商店与主程序分开部署时，在此填写 Infinia 商店基础地址：插件安装与更新、云账号登录、主程序更新都经由该地址通信。留空时商店使用内置默认的官方线上商店（https://www.infinia.fyi），更新使用 GitHub。自建商店（含内网/异地/本机调试）请打开下方「允许私有网络」开关——开关关闭时该地址会被忽略，商店与更新临时回退到官方线上商店和 GitHub（地址保留，重新打开开关即恢复生效）。主程序更新由商店的 APP 发布镜像提供（当前支持 Windows 便携 ZIP），其余桌面安装包仍走 GitHub 通道。",
+    "updateProxyUrlHint": "生产环境商店与主程序分开部署时，在此填写 iFlow 商店基础地址：插件安装与更新、云账号登录、主程序更新都经由该地址通信。留空时商店使用内置默认的官方线上商店（https://www.infinia.fyi），更新使用 GitHub。自建商店（含内网/异地/本机调试）请打开下方「允许私有网络」开关——开关关闭时该地址会被忽略，商店与更新临时回退到官方线上商店和 GitHub（地址保留，重新打开开关即恢复生效）。主程序更新由商店的 APP 发布镜像提供（当前支持 Windows 便携 ZIP），其余桌面安装包仍走 GitHub 通道。",
     "updateProxyUrlPlaceholder": "http://10.0.0.5:8088",
     "updateProxyUrlSaved": "已保存",
     "updateProxyUrlInvalid": "无效：{message}",
@@ -439,8 +439,8 @@
     "assistant": "助手",
     "thinking": "思考中",
     "heroTitle": "有什么可以帮你的?",
-    "hint": "蜂语可能会出错,请核对重要信息。",
-    "placeholder": "给蜂语发送消息…",
+    "hint": "智流平台可能会出错,请核对重要信息。",
+    "placeholder": "给智流平台发送消息…",
     "stop": "停止",
     "send": "发送",
     "confirmTitle": "确认执行工具",
@@ -453,11 +453,11 @@
     "attachDirectory": "为本次对话选择目录",
     "addContext": "添加文件或目录",
     "chooseModel": "选择已配置的模型",
-    "configuredModels": "FengYu 已配置模型",
-    "noConfiguredModels": "FengYu 尚未配置可用模型，请先前往设置完成 AI 配置。",
+    "configuredModels": "iFlow 已配置模型",
+    "noConfiguredModels": "iFlow 尚未配置可用模型，请先前往设置完成 AI 配置。",
     "noConfiguredModelsShort": "未配置模型",
     "selectModelShort": "选择模型",
-    "modelsLoadFailed": "无法读取 FengYu AI 模型配置。",
+    "modelsLoadFailed": "无法读取 iFlow AI 模型配置。",
     "modelSwitchFailed": "切换模型失败。",
     "voiceInput": "语音输入",
     "voiceUnavailable": "当前运行环境不支持语音识别。",
@@ -562,7 +562,7 @@
     "restarting": "重启中…"
   },
   "boot": {
-    "waiting": "正在启动蜂语服务…"
+    "waiting": "正在启动智流平台服务…"
   },
   "backgroundIndicator": {
     "title": "后台执行",
@@ -886,7 +886,7 @@
     "invalidWorkflowJson": "{label} 必须是有效的 JSON 对象。",
     "unsavedChanges": "有未保存的修改",
     "discardConfirm": "当前工作流有未保存的修改，确定放弃这些修改吗？",
-    "restoreLocalDraftConfirm": "是否恢复 {time} 保存的本地草稿？其中包含尚未保存到蜂语的修改。",
+    "restoreLocalDraftConfirm": "是否恢复 {time} 保存的本地草稿？其中包含尚未保存到智流平台的修改。",
     "localDraftRestored": "已恢复本地草稿，请在确认后保存工作流。",
     "restoreStaleLocalDraftConfirm": "此本地草稿保存于 {time}，基于较旧的工作流版本。是否将它恢复为新工作流，以保留服务器上的较新修改？",
     "staleLocalDraftRestoredAsCopy": "已将过期本地草稿恢复为新工作流，原工作流未被修改。",
@@ -1124,7 +1124,7 @@
     "title": "工具"
   },
   "store": {
-    "title": "Infinia 商店",
+    "title": "iFlow 商店",
     "subtitle": "全品类签名受审内容 —— 由可信来源提供。",
     "connected": "已连接",
     "refresh": "刷新目录",

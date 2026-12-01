@@ -56,7 +56,7 @@ public class FengYuCatalogAdapter implements MarketplaceSourceAdapter {
             }
             return out;
         } catch (Exception e) {
-            throw new IllegalStateException("Cannot parse FengYu catalog for " + src.origin(), e);
+            throw new IllegalStateException("Cannot parse iFlow catalog for " + src.origin(), e);
         }
     }
 
@@ -76,7 +76,7 @@ public class FengYuCatalogAdapter implements MarketplaceSourceAdapter {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Catalog request interrupted", ie);
         } catch (Exception e) {
-            throw new IllegalStateException("Cannot fetch FengYu catalog " + url, e);
+            throw new IllegalStateException("Cannot fetch iFlow catalog " + url, e);
         }
     }
 

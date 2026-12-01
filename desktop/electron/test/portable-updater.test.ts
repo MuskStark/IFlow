@@ -59,13 +59,13 @@ vi.mock('electron', () => ({
   app: {
     isPackaged: true,
     getVersion: vi.fn(() => '4.0.0-beta.1'),
-    getPath: vi.fn((name: string) => (name === 'exe' ? 'C:\\Infinia\\Infinia.exe' : 'C:\\Temp')),
+    getPath: vi.fn((name: string) => (name === 'exe' ? 'C:\\iFlow\\iFlow.exe' : 'C:\\Temp')),
   },
 }))
 // update-log writes into runtimeRoot()/logs; pin the runtime root so the generated bat's LOG
 // path is deterministic (and so tests never touch the real .fengyu tree).
 vi.mock('../src/desktop/runtime-paths', () => ({
-  runtimeRoot: () => 'C:\\Infinia\\.fengyu',
+  runtimeRoot: () => 'C:\\iFlow\\.fengyu',
 }))
 vi.mock('node:child_process', () => ({
   spawn: vi.fn(() => ({ unref: vi.fn(), once: vi.fn() })),
@@ -74,7 +74,7 @@ vi.mock('node:child_process', () => ({
 vi.mock('node:fs', () => ({
   existsSync: vi.fn((p: string) => {
     if (typeof p === 'string' && p.endsWith('fengyu-portable-zip')) return PORTABLE_MARKER_EXISTS.value
-    if (typeof p === 'string' && p.endsWith('Uninstall Infinia.exe')) return NSIS_UNINSTALLER_EXISTS.value
+    if (typeof p === 'string' && p.endsWith('Uninstall iFlow.exe')) return NSIS_UNINSTALLER_EXISTS.value
     return false
   }),
   readdirSync: vi.fn(() => []),
@@ -99,7 +99,7 @@ beforeEach(() => {
   STREAM_WRITE_FAILS_WITH.err = null
   fakeStreams.length = 0
   // process.resourcesPath is undefined outside a packaged Electron — pin it so existsSync joins work.
-  ;(process as { resourcesPath?: string }).resourcesPath = 'C:\\Infinia\\resources'
+  ;(process as { resourcesPath?: string }).resourcesPath = 'C:\\iFlow\\resources'
 })
 
 describe('compareVersions', () => {
@@ -156,11 +156,11 @@ describe('checkPortableUpdate', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const fakeRelease = {
       tag_name: 'v4.0.0-beta.2',
-      name: 'Infinia 4.0.0-beta.2',
+      name: 'iFlow 4.0.0-beta.2',
       html_url: 'https://github.com/MuskStark/FengYu/releases/tag/v4.0.0-beta.2',
       assets: [
-        { name: 'Infinia-4.0.0-beta.2-win-x64-setup.exe', browser_download_url: 'https://x/setup.exe' },
-        { name: 'Infinia-4.0.0-beta.2-win32-x64-portable.zip', browser_download_url: 'https://x/portable.zip', digest: `sha256:${'a'.repeat(64)}` },
+        { name: 'iFlow-4.0.0-beta.2-win-x64-setup.exe', browser_download_url: 'https://x/setup.exe' },
+        { name: 'iFlow-4.0.0-beta.2-win32-x64-portable.zip', browser_download_url: 'https://x/portable.zip', digest: `sha256:${'a'.repeat(64)}` },
       ],
     }
     const fakeFetch = vi.fn(async () => ({
@@ -184,9 +184,9 @@ describe('checkPortableUpdate', () => {
     ;(app.getVersion as ReturnType<typeof vi.fn>).mockReturnValue('4.0.0')
     const fakeRelease = {
       tag_name: 'v4.0.0',
-      name: 'Infinia 4.0.0',
+      name: 'iFlow 4.0.0',
       html_url: 'https://github.com/MuskStark/FengYu/releases/tag/v4.0.0',
-      assets: [{ name: 'Infinia-4.0.0-win32-x64-portable.zip', browser_download_url: 'https://x/p.zip' }],
+      assets: [{ name: 'iFlow-4.0.0-win32-x64-portable.zip', browser_download_url: 'https://x/p.zip' }],
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
@@ -199,9 +199,9 @@ describe('checkPortableUpdate', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const fakeRelease = {
       tag_name: 'v5.0.0',
-      name: 'Infinia 5.0.0',
+      name: 'iFlow 5.0.0',
       html_url: 'https://github.com/MuskStark/FengYu/releases/tag/v5.0.0',
-      assets: [{ name: 'Infinia-5.0.0-win-x64-setup.exe', browser_download_url: 'https://x/setup.exe' }],
+      assets: [{ name: 'iFlow-5.0.0-win-x64-setup.exe', browser_download_url: 'https://x/setup.exe' }],
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
@@ -221,10 +221,10 @@ describe('checkPortableUpdate', () => {
     // at the intranet server. checkPortableUpdate must accept both shapes.
     const fakeRelease = {
       tag_name: 'v4.0.0',
-      name: 'Infinia 4.0.0',
+      name: 'iFlow 4.0.0',
       html_url: 'http://10.0.0.5:8088/admin',
       assets: [
-        { name: 'Infinia-4.0.0-win32-x64-portable.zip', browser_download_url: 'http://10.0.0.5:8088/fengyu-releases/download/Infinia-4.0.0-win32-x64-portable.zip', digest: `sha256:${'b'.repeat(64)}` },
+        { name: 'iFlow-4.0.0-win32-x64-portable.zip', browser_download_url: 'http://10.0.0.5:8088/fengyu-releases/download/iFlow-4.0.0-win32-x64-portable.zip', digest: `sha256:${'b'.repeat(64)}` },
       ],
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => fakeRelease })) as unknown as typeof fetch
@@ -260,10 +260,10 @@ describe('checkPortableUpdate', () => {
     process.env.FENGYU_UPDATE_API_BASE = 'http://10.0.0.5:8088'
     const fakeRelease = {
       tag_name: 'v4.0.0',
-      name: 'Infinia 4.0.0',
+      name: 'iFlow 4.0.0',
       html_url: 'http://10.0.0.5:8088/files',
       assets: [{
-        name: 'Infinia-4.0.0-win32-x64-portable.zip',
+        name: 'iFlow-4.0.0-win32-x64-portable.zip',
         browser_download_url: 'http://10.0.0.5:8088/fengyu-releases/download/portable.zip',
       }],
     }
@@ -282,10 +282,10 @@ describe('checkPortableUpdate', () => {
     // publish no digest, because the bytes are tamperable in transit.
     const fakeRelease = {
       tag_name: 'v4.0.0',
-      name: 'Infinia 4.0.0',
+      name: 'iFlow 4.0.0',
       html_url: 'https://github.com/MuskStark/FengYu/releases/tag/v4.0.0',
       assets: [{
-        name: 'Infinia-4.0.0-win32-x64-portable.zip',
+        name: 'iFlow-4.0.0-win32-x64-portable.zip',
         browser_download_url: 'http://mirror.example.org/portable.zip',
       }],
     }
@@ -300,10 +300,10 @@ describe('checkPortableUpdate', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const fakeRelease = {
       tag_name: 'v4.0.0',
-      name: 'Infinia 4.0.0',
+      name: 'iFlow 4.0.0',
       html_url: 'https://github.com/MuskStark/FengYu/releases/tag/v4.0.0',
       // GitHub's API does not publish asset digests; https downloads stay allowed without one.
-      assets: [{ name: 'Infinia-4.0.0-win32-x64-portable.zip', browser_download_url: 'https://x/portable.zip' }],
+      assets: [{ name: 'iFlow-4.0.0-win32-x64-portable.zip', browser_download_url: 'https://x/portable.zip' }],
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
@@ -327,7 +327,7 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     process.env.SystemRoot = 'C:\\Windows'
     const { armPortableUpdate } = await import('../src/updater/portable-updater')
-    const staging = 'C:\\Infinia\\.fengyu\\update-staging-x\\extracted'
+    const staging = 'C:\\iFlow\\.fengyu\\update-staging-x\\extracted'
     armPortableUpdate(staging)
 
     const fs = await import('node:fs')
@@ -338,19 +338,19 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
     expect(vbsCall).toBeDefined()
     // Script + launcher in the portable app root, NOT %TEMP% (intranet/EDR machines block temp
     // scripts, and a temp log is cleaned before anyone can read it).
-    expect(batCall![0]).toBe('C:\\Infinia\\fengyu-portable-update.bat')
-    expect(vbsCall![0]).toBe('C:\\Infinia\\fengyu-portable-update.vbs')
+    expect(batCall![0]).toBe('C:\\iFlow\\fengyu-portable-update.bat')
+    expect(vbsCall![0]).toBe('C:\\iFlow\\fengyu-portable-update.vbs')
     const bat = batCall![1]
 
     // The vbs launcher runs the bat with a HIDDEN window (0): a visible console got clicked in
     // the field, QuickEdit suspended its conhost, and every console child of the script froze.
     // UTF-16 + BOM so non-ASCII app paths survive wscript's ANSI default.
     expect(vbsCall![1]).toContain('CreateObject("WScript.Shell").Run')
-    expect(vbsCall![1]).toContain('"cmd.exe /c ""C:\\Infinia\\fengyu-portable-update.bat""", 0, False')
+    expect(vbsCall![1]).toContain('"cmd.exe /c ""C:\\iFlow\\fengyu-portable-update.bat""", 0, False')
     expect(vbsCall![2]).toBe('utf16le')
 
     // All script steps append to the app's update.log — same file the main-process stages use.
-    expect(bat).toContain('set "LOG=C:\\Infinia\\.fengyu\\logs\\update.log"')
+    expect(bat).toContain('set "LOG=C:\\iFlow\\.fengyu\\logs\\update.log"')
     expect((bat.match(/>> "%LOG%"/g) || []).length).toBeGreaterThanOrEqual(6)
 
     // Armed gating: the script must NOT touch processes until the go file exists (it is armed
@@ -363,7 +363,7 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
     // Match on PID AND image name so a reused PID can't pin the wait loop; absolute paths so a
     // PATH-shadowing find.exe (Git for Windows) can't break the match.
     expect(bat).toContain(
-      `%SystemRoot%\\System32\\tasklist.exe /FI "PID eq ${process.pid}" /FI "IMAGENAME eq Infinia.exe"`,
+      `%SystemRoot%\\System32\\tasklist.exe /FI "PID eq ${process.pid}" /FI "IMAGENAME eq iFlow.exe"`,
     )
     expect(bat).toContain(`%SystemRoot%\\System32\\find.exe "${process.pid}"`)
     // The wait is bounded: a stuck old process (field-confirmed zombie) is force-killed after
@@ -377,11 +377,11 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
     // Leftover processes running FROM the app root (leaked plugin workers locking the bundled
     // JRE) are swept before the copy — scoped to the app tree, never a blanket java.exe kill.
     expect(bat).toContain(
-      `%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Process | Where-Object { $_.Path -like 'C:\\Infinia\\*' } | Stop-Process -Force" >> "%LOG%" 2>&1`,
+      `%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Process | Where-Object { $_.Path -like 'C:\\iFlow\\*' } | Stop-Process -Force" >> "%LOG%" 2>&1`,
     )
     // robocopy's default is a million retries x 30s — a locked file must fail fast instead.
     expect(bat).toContain('/R:5 /W:2')
-    expect(bat).toContain(`robocopy "${staging}" "C:\\Infinia"`)
+    expect(bat).toContain(`robocopy "${staging}" "C:\\iFlow"`)
     // A still-locked destination file gets ONE bounded retry (5s later) instead of relaunching
     // a half-updated app; the final exit code is captured before any echo can clobber it.
     expect(bat).toContain('set "RC=%ERRORLEVEL%"')
@@ -396,20 +396,20 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
     expect(bat).toContain('FAILED: robocopy still exit %RC% after the retry')
     expect(bat).toContain('not relaunching')
     expect(bat.indexOf('rd /s /q')).toBeGreaterThan(copydone)
-    expect(bat.indexOf('start "" "C:\\Infinia\\Infinia.exe"')).toBeGreaterThan(copydone)
+    expect(bat.indexOf('start "" "C:\\iFlow\\iFlow.exe"')).toBeGreaterThan(copydone)
     expect(bat.match(/^robocopy /gm)?.length).toBe(2)
     expect(bat).toContain('retrying once after 5s')
     expect(bat).toContain('ping -n 6 127.0.0.1')
     // The staging tree is cleaned up after the final copy (a GiB must not linger per update).
-    expect(bat).toContain('rd /s /q "C:\\Infinia\\.fengyu\\update-staging-x"')
-    expect(bat).toContain('start "" "C:\\Infinia\\Infinia.exe"')
+    expect(bat).toContain('rd /s /q "C:\\iFlow\\.fengyu\\update-staging-x"')
+    expect(bat).toContain('start "" "C:\\iFlow\\iFlow.exe"')
     // The script cleans up the go file, itself, and the vbs launcher.
     expect(bat).toContain('del "%~dp0fengyu-portable-update.vbs" 2>nul')
 
     const cp = await import('node:child_process')
     expect(cp.spawn).toHaveBeenCalledWith(
       'C:\\Windows\\System32\\wscript.exe',
-      ['//B', '//Nologo', 'C:\\Infinia\\fengyu-portable-update.vbs'],
+      ['//B', '//Nologo', 'C:\\iFlow\\fengyu-portable-update.vbs'],
       { detached: true, windowsHide: true, shell: false, stdio: 'ignore' },
     )
   })
@@ -423,7 +423,7 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
       ([p]) => String(p).endsWith('fengyu-portable-update.go'),
     )
     expect(goCall).toBeDefined()
-    expect(goCall![0]).toBe('C:\\Infinia\\fengyu-portable-update.go')
+    expect(goCall![0]).toBe('C:\\iFlow\\fengyu-portable-update.go')
     delete process.env.SystemRoot
   })
 
@@ -440,12 +440,12 @@ describe('armPortableUpdate / releasePortableUpdate — replace-bat contract', (
       return child
     })
     const { armPortableUpdate } = await import('../src/updater/portable-updater')
-    armPortableUpdate('C:\\Infinia\\.fengyu\\update-staging-x\\extracted')
+    armPortableUpdate('C:\\iFlow\\.fengyu\\update-staging-x\\extracted')
 
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(cp.spawn).toHaveBeenCalledWith(
       'cmd',
-      ['/c', 'C:\\Infinia\\fengyu-portable-update.bat'],
+      ['/c', 'C:\\iFlow\\fengyu-portable-update.bat'],
       { detached: true, windowsHide: true, shell: false, stdio: 'ignore' },
     )
     delete process.env.SystemRoot
@@ -457,7 +457,7 @@ describe('preCopyPortable', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const { preCopyPortable } = await import('../src/updater/portable-updater')
     const progress: number[] = []
-    const result = await preCopyPortable('C:\\Infinia\\.fengyu\\update-staging-x\\extracted', (p) => progress.push(p))
+    const result = await preCopyPortable('C:\\iFlow\\.fengyu\\update-staging-x\\extracted', (p) => progress.push(p))
     expect(result).toEqual({ filesCopied: 0, filesSkipped: 0, bytesCopied: 0 })
     expect(progress).toEqual([])
   })
@@ -466,10 +466,10 @@ describe('preCopyPortable', () => {
 describe('downloadAndExtractPortable — download hardening (512 MB cap + stream errors)', () => {
   const INFO = {
     version: '4.0.0',
-    zipUrl: 'https://example.com/Infinia-4.0.0-win32-x64-portable.zip',
+    zipUrl: 'https://example.com/iFlow-4.0.0-win32-x64-portable.zip',
     sha256: null,
     releaseUrl: 'https://example.com/rel',
-    releaseName: 'Infinia 4.0.0',
+    releaseName: 'iFlow 4.0.0',
   }
 
   /** fetch double whose single GET serves `chunks` sequentially; exposes the body reader + cancel. */

@@ -15,7 +15,7 @@ import { dirname, join, resolve } from 'node:path'
  *
  * Anchor choice per packaged platform:
  *
- *   - Windows — the executable's directory: the install root (`...\Programs\Infinia` for the
+ *   - Windows — the executable's directory: the install root (`...\Programs\iFlow` for the
  *     per-user NSIS install, the extract folder for the portable ZIP), so the whole runtime
  *     tree (`.fengyu`: config, embedded database, logs, plugins, skills, chat data) stays
  *     with the app like `distribution/web`'s `<extract>\data` instead of hiding in

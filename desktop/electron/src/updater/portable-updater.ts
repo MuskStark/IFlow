@@ -37,7 +37,7 @@ const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
  * portable zip. This module implements the full pipeline ourselves: check the latest GitHub
  * release (or FY-Proxy mirror), download the new portable zip, extract it (via the system
  * `tar`, available on Windows 10 1803+), then spawn a detached `.bat` that waits for this app
- * to exit, robocopies the new tree over the old one, and relaunches `Infinia.exe`.
+ * to exit, robocopies the new tree over the old one, and relaunches `iFlow.exe`.
  *
  * Every step appends to `<cwd>/.fengyu/logs/update.log` (see updater/update-log.ts); the
  * replace script and the download staging dir live under the app's own runtime tree, never
@@ -66,7 +66,7 @@ interface GitHubRelease {
 }
 
 /**
- * Resolve the release-check URL. When FENGYU_UPDATE_API_BASE is set it is the Infinia Store
+ * Resolve the release-check URL. When FENGYU_UPDATE_API_BASE is set it is the iFlow Store
  * base URL (the Settings 升级渠道 — the store replaces the old FY-Proxy distribution center),
  * whose compat layer serves a GitHub-compatible release object with a mandatory sha256 digest
  * at /api/v1/compat/fengyu/fengyu-releases/api/releases/latest. Otherwise it falls back to the
@@ -99,7 +99,7 @@ export function isWindowsPortable(): boolean {
   return !existsSync(uninstaller)
 }
 
-/** The directory containing `Infinia.exe` (the portable app root). */
+/** The directory containing `iFlow.exe` (the portable app root). */
 export function resolveAppRoot(): string {
   // windowsPath (not the platform default) so the bat pipeline is testable off-Windows.
   return windowsPath.dirname(app.getPath('exe'))
@@ -131,7 +131,7 @@ export async function checkPortableUpdate(
     return null
   }
   const latest = stripLeadingV(release.tag_name)
-  const expectedName = `Infinia-${latest}-win32-x64-portable.zip`
+  const expectedName = `iFlow-${latest}-win32-x64-portable.zip`
   const asset = (release.assets ?? []).find((a) => a.name === expectedName)
   if (!asset) {
     logUpdate(`[check] release ${release.tag_name} has no ${expectedName} asset — no update`)
@@ -166,7 +166,7 @@ export async function checkPortableUpdate(
 
 /**
  * Download the portable zip and extract it into a staging dir. `onProgress(percent)` fires
- * during download (0–100). Returns the extracted directory (which contains `Infinia.exe`).
+ * during download (0–100). Returns the extracted directory (which contains `iFlow.exe`).
  *
  * The staging dir lives under the app's runtime tree (`.fengyu/update-staging-*`), NOT %TEMP%:
  * the replace script robocopies from it after the shell exits, and temp-cleaning policies or
@@ -205,8 +205,8 @@ export async function downloadAndExtractPortable(
         `tar extraction failed (status ${result.status}): ${String(result.stderr || result.stdout)}`,
       )
     }
-    // The zip may extract into a top-level folder (Infinia-<version>-win-x64-portable/) or flat.
-    const exeFlat = join(extractDir, 'Infinia.exe')
+    // The zip may extract into a top-level folder (iFlow-<version>-win-x64-portable/) or flat.
+    const exeFlat = join(extractDir, 'iFlow.exe')
     if (existsSync(exeFlat)) {
       logUpdate(`[extract] staged new tree (flat layout) at ${extractDir}`)
       return extractDir
@@ -216,8 +216,8 @@ export async function downloadAndExtractPortable(
       logUpdate(`[extract] staged new tree (nested layout) at ${dirname(nested)}`)
       return dirname(nested)
     }
-    logUpdate(`[extract] FAILED: no Infinia.exe in the extracted archive`)
-    throw new Error('Extracted archive does not contain Infinia.exe')
+    logUpdate(`[extract] FAILED: no iFlow.exe in the extracted archive`)
+    throw new Error('Extracted archive does not contain iFlow.exe')
   } finally {
     // The zip file itself is no longer needed; keep the extracted dir for applyPortableUpdate.
     try { rmSync(zipPath, { force: true }) } catch { /* ignore */ }
@@ -294,7 +294,7 @@ export async function preCopyPortable(
  * exit >= 8: persistent lock, disk full, permissions) the script enters an explicit FAILED
  * state: staging, logs, and the script itself are kept for manual recovery, and NOTHING is
  * relaunched — booting a mixed old/new tree as if the update had won must never happen. On a
- * successful copy it relaunches `Infinia.exe` and cleans up.
+ * successful copy it relaunches `iFlow.exe` and cleans up.
  * Arming BEFORE the pre-copy guarantees the update still completes if the shell
  * dies mid-pre-copy (crash, tray quit): the script's go-wait times out after ~10 minutes and
  * finishes the copy on its own.
@@ -337,7 +337,7 @@ export function armPortableUpdate(extractDir: string): void {
 
   const bat = [
     '@echo off',
-    `REM Auto-generated Infinia portable self-update. Old PID ${pid}, generated ${new Date().toISOString()}.`,
+    `REM Auto-generated iFlow portable self-update. Old PID ${pid}, generated ${new Date().toISOString()}.`,
     'chcp 65001 >nul',
     `set "LOG=${logPath}"`,
     'set /a gtries=0',
@@ -396,7 +396,7 @@ export function armPortableUpdate(extractDir: string): void {
     // P1: the retry can fail too (persistent lock, disk full, permissions). Relaunching or
     // cleaning up then would destroy the staged new version AND boot a mixed old/new tree as
     // if the update had won. Enter an explicit failed state instead: keep staging, logs, and
-    // the script itself for manual recovery; do NOT delete anything, do NOT start Infinia.exe.
+    // the script itself for manual recovery; do NOT delete anything, do NOT start iFlow.exe.
     'if %RC% LSS 8 goto copydone',
     'echo [%DATE% %TIME%] [replace] FAILED: robocopy still exit %RC% after the retry - the update did NOT complete. Keeping staging, logs and the app tree for manual recovery; not relaunching. >> "%LOG%"',
     'exit /b 1',
@@ -404,7 +404,7 @@ export function armPortableUpdate(extractDir: string): void {
     'echo [%DATE% %TIME%] [replace] robocopy finished, exit code %RC% (0-7 are success levels) >> "%LOG%"',
     ...(stagingRoot ? [`echo [%DATE% %TIME%] [replace] removing staging ${stagingRoot} >> "%LOG%"`, `rd /s /q "${stagingRoot}" >> "%LOG%" 2>&1`] : []),
     `echo [%DATE% %TIME%] [replace] relaunching ${exeName} >> "%LOG%"`,
-    `start "" "${windowsPath.join(appRoot, 'Infinia.exe')}"`,
+    `start "" "${windowsPath.join(appRoot, 'iFlow.exe')}"`,
     'echo [%DATE% %TIME%] [replace] update complete, removing script and launcher >> "%LOG%"',
     'del "%~dp0fengyu-portable-update.vbs" 2>nul',
     'del "%~f0"',
@@ -415,7 +415,7 @@ export function armPortableUpdate(extractDir: string): void {
   // (Chinese directory names are common on field machines) would mojibake in ANSI.
   const vbsPath = windowsPath.join(appRoot, 'fengyu-portable-update.vbs')
   const vbs =
-    `' Auto-generated Infinia portable self-update launcher: runs the replace bat with a HIDDEN\r\n` +
+    `' Auto-generated iFlow portable self-update launcher: runs the replace bat with a HIDDEN\r\n` +
     `' window so its console can never be clicked/suspended (QuickEdit freeze).\r\n` +
     `CreateObject("WScript.Shell").Run "cmd.exe /c ""${scriptPath}""", 0, False\r\n`
   writeFileSync(vbsPath, `\ufeff${vbs}`, 'utf16le')
@@ -561,7 +561,7 @@ function parseSha256Digest(digest: string | null | undefined): string | null {
   return match ? match[1].toLowerCase() : null
 }
 
-/** Find an `Infinia.exe` one level deep inside the extract dir (nested-zip case). */
+/** Find an `iFlow.exe` one level deep inside the extract dir (nested-zip case). */
 function findNestedExe(dir: string): string | null {
   let entries: string[]
   try {
@@ -570,7 +570,7 @@ function findNestedExe(dir: string): string | null {
     return null
   }
   for (const entry of entries) {
-    const candidate = join(dir, entry, 'Infinia.exe')
+    const candidate = join(dir, entry, 'iFlow.exe')
     if (existsSync(candidate)) return candidate
   }
   return null

@@ -27,7 +27,7 @@ export class BrowserSession {
 
   constructor(
     private readonly partition = 'persist:fengyu-browser',
-    private readonly windowTitle = 'FengYu Browser',
+    private readonly windowTitle = 'iFlow Browser',
   ) {}
 
   /** The current window, or null if closed/not yet created. */

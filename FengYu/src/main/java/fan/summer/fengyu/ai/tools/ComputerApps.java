@@ -82,7 +82,7 @@ class ComputerApps {
             }
             return names;
         } catch (Exception e) {
-            String hint = isMac() ? " (grant FengYu Accessibility permission)"
+            String hint = isMac() ? " (grant iFlow Accessibility permission)"
                     : (!isWindows() ? " (install wmctrl)" : "");
             throw new IllegalStateException("listing running apps failed: " + safeMsg(e) + hint);
         }

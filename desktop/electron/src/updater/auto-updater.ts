@@ -136,7 +136,7 @@ async function offerAutoInstall(version: string): Promise<void> {
     buttons: ['Download & install', 'Later'],
     defaultId: 0,
     title: 'Update available',
-    message: `Infinia ${version} is available. Download and install now?`,
+    message: `iFlow ${version} is available. Download and install now?`,
   })
   if (choice.response === 0) {
     await autoUpdater.downloadUpdate()
@@ -158,7 +158,7 @@ async function offerManualDownload(version: string, downloadPage: string): Promi
     buttons: ['Open download page', 'Later'],
     defaultId: 0,
     title: 'Update available',
-    message: `Infinia ${version} is available.`,
+    message: `iFlow ${version} is available.`,
     detail:
       'This update cannot be installed automatically from the current release feed. Open the download page to install it manually.',
   })

@@ -56,7 +56,7 @@
     "weekday6": "Saturday",
     "weekday7": "Sunday"
   },
-  "brand": "Infinia",
+  "brand": "iFlow",
   "notFound": {
     "title": "Page not found",
     "hint": "The page you are looking for does not exist or has been moved.",
@@ -74,7 +74,7 @@
   "source": {
     "official": "Official",
     "third_party": "Third-party",
-    "fengyu": "FengYu",
+    "fengyu": "iFlow",
     "claude": "Claude",
     "codex": "Codex",
     "grok": "Grok"
@@ -97,7 +97,7 @@
     "untitled": "New chat",
     "about": "About",
     "primaryNavigation": "Primary navigation",
-    "store": "Infinia Store",
+    "store": "iFlow Store",
     "resize": "Resize sidebar"
   },
   "account": {
@@ -113,8 +113,8 @@
     "localAccount": "Local account",
     "defaultName": "User",
     "signedIn": "Signed in",
-    "signIn": "Sign in to Infinia",
-    "signInHint": "Sign-in opens the Infinia Store in your system browser; FengYu picks you up right after the authorization completes.",
+    "signIn": "Sign in to iFlow",
+    "signInHint": "Sign-in opens the iFlow Store in your system browser; iFlow picks you up right after the authorization completes.",
     "signInPending": "Browser opened — return here once you finish authorizing…",
     "signOut": "Sign out",
     "menuFor": "User menu for {name}",
@@ -235,7 +235,7 @@
       "noResultsHint": "Try another search or filter.",
       "description": "Description",
       "liveConnection": "Live connection diagnostics",
-      "liveConnectionHint": "FengYu connects to this server immediately after saving and refreshes its tool list before returning.",
+      "liveConnectionHint": "iFlow connects to this server immediately after saving and refreshes its tool list before returning.",
       "toolsHint": "Tools discovered from the live MCP session.",
       "searchTools": "Search tools",
       "notConnected": "Server is not connected",
@@ -317,7 +317,7 @@
     "computerUseDisabledShort": "Disabled",
     "computerUseUnavailableShort": "Unavailable",
     "computerUseHint": "Let the AI see the screen and drive mouse/keyboard to operate your apps (screenshot → act → verify). Each input action still asks for approval in chat.",
-    "computerUseUnavailable": "Screen control is unavailable: {reason}. On macOS grant FengYu Screen Recording and Accessibility permissions in System Settings, then restart the app.",
+    "computerUseUnavailable": "Screen control is unavailable: {reason}. On macOS grant iFlow Screen Recording and Accessibility permissions in System Settings, then restart the app.",
     "computerUseConfirm": "Allow the AI to control the screen (move the mouse, type, click)? Every input action still requires your approval in chat before it runs.",
     "pluginDbSection": "Database isolation",
     "pluginDbSectionHint": "Plugins that declare the 'database' permission get their own isolated DB user and schema. Authorization is required before each plugin can access its database.",
@@ -331,7 +331,7 @@
     "updateChannelSection": "Update channel",
     "updateProxyUrl": "Upgrade channel URL",
     "save": "Save",
-    "updateProxyUrlHint": "When the store deploys separately from the app in production, enter the Infinia Store base URL here: plugin installs/updates, cloud-account sign-in, and app updates all communicate through this address. Leave blank to use the built-in default official store (https://www.infinia.fyi) and GitHub for updates. For any self-hosted store (intranet, cross-site, or local debugging), turn on \"Allow private network\" below — while it is off this address is ignored and the store and updates temporarily fall back to the official store and GitHub (the address is kept; turning the toggle back on restores it). App updates come from the store's APP release mirror (Windows portable ZIP today); other desktop packages stay on the GitHub channel.",
+    "updateProxyUrlHint": "When the store deploys separately from the app in production, enter the iFlow Store base URL here: plugin installs/updates, cloud-account sign-in, and app updates all communicate through this address. Leave blank to use the built-in default official store (https://www.infinia.fyi) and GitHub for updates. For any self-hosted store (intranet, cross-site, or local debugging), turn on \"Allow private network\" below — while it is off this address is ignored and the store and updates temporarily fall back to the official store and GitHub (the address is kept; turning the toggle back on restores it). App updates come from the store's APP release mirror (Windows portable ZIP today); other desktop packages stay on the GitHub channel.",
     "updateProxyUrlPlaceholder": "http://10.0.0.5:8088",
     "updateProxyUrlSaved": "Saved",
     "updateProxyUrlInvalid": "Invalid: {message}",
@@ -439,8 +439,8 @@
     "assistant": "Assistant",
     "thinking": "Thinking",
     "heroTitle": "What can I help with?",
-    "hint": "Infinia can make mistakes. Check important info.",
-    "placeholder": "Message Infinia…",
+    "hint": "iFlow can make mistakes. Check important info.",
+    "placeholder": "Message iFlow…",
     "stop": "Stop",
     "send": "Send",
     "confirmTitle": "Confirm tool execution",
@@ -453,11 +453,11 @@
     "attachDirectory": "Attach a directory for this conversation",
     "addContext": "Add a file or folder",
     "chooseModel": "Choose a configured model",
-    "configuredModels": "Models configured in FengYu",
-    "noConfiguredModels": "No usable model is configured in FengYu. Configure an AI provider in Settings first.",
+    "configuredModels": "Models configured in iFlow",
+    "noConfiguredModels": "No usable model is configured in iFlow. Configure an AI provider in Settings first.",
     "noConfiguredModelsShort": "No model configured",
     "selectModelShort": "Select model",
-    "modelsLoadFailed": "Could not load the FengYu AI model configuration.",
+    "modelsLoadFailed": "Could not load the iFlow AI model configuration.",
     "modelSwitchFailed": "Could not switch models.",
     "voiceInput": "Voice input",
     "voiceUnavailable": "Speech recognition is unavailable in this environment.",
@@ -473,12 +473,12 @@
     "permissionAskHint": "Always ask before commands, document changes, or external actions",
     "permissionAutoHint": "Only ask for actions detected as potentially unsafe",
     "permissionFullHint": "Unrestricted access to the internet and any file on your computer",
-    "attachMenuHint": "Files and folders are shared read-only; the output folder is where Infinia saves results.",
+    "attachMenuHint": "Files and folders are shared read-only; the output folder is where iFlow saves results.",
     "attachFileHint": "Read-only, for this conversation",
     "attachDirectoryHint": "Read-only, including subfolders",
     "attachmentReadOnlyHint": "read-only",
     "setOutputFolder": "Set output folder",
-    "setOutputFolderHint": "Infinia saves generated results there",
+    "setOutputFolderHint": "iFlow saves generated results there",
     "resourceReadOnly": "read-only",
     "resourceFolder": "folder · read-only",
     "resourceCount": "{count} resources in this conversation",
@@ -562,7 +562,7 @@
     "restarting": "Restarting…"
   },
   "boot": {
-    "waiting": "Starting FengYu services…"
+    "waiting": "Starting iFlow services…"
   },
   "backgroundIndicator": {
     "title": "Background activity",
@@ -886,7 +886,7 @@
     "invalidWorkflowJson": "{label} must be a valid JSON object.",
     "unsavedChanges": "Unsaved changes",
     "discardConfirm": "Discard unsaved changes to the current workflow?",
-    "restoreLocalDraftConfirm": "Recover the local draft saved at {time}? It contains changes that were not saved to FengYu.",
+    "restoreLocalDraftConfirm": "Recover the local draft saved at {time}? It contains changes that were not saved to iFlow.",
     "localDraftRestored": "Recovered the local draft. Save the workflow when you are ready.",
     "restoreStaleLocalDraftConfirm": "This local draft from {time} was based on an older workflow revision. Recover it as a new workflow so newer server changes are preserved?",
     "staleLocalDraftRestoredAsCopy": "Recovered the outdated local draft as a new workflow. The existing workflow was not changed.",
@@ -1124,7 +1124,7 @@
     "title": "Tools"
   },
   "store": {
-    "title": "Infinia Store",
+    "title": "iFlow Store",
     "subtitle": "Signed, reviewed content for every artifact class — served by trusted sources.",
     "connected": "Connected",
     "refresh": "Refresh catalog",

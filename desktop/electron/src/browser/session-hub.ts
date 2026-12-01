@@ -224,7 +224,7 @@ export class BrowserSessionHub {
     const suffix = safePartition(`${sessionId}-${contextId}`)
     const partition = sessionId === 'default' && contextId === 'default'
       ? 'persist:fengyu-browser' : `persist:fengyu-browser-${suffix}`
-    return new BrowserSession(partition, `FengYu Browser · ${tabId}`)
+    return new BrowserSession(partition, `iFlow Browser · ${tabId}`)
   }
 }
 

@@ -205,15 +205,15 @@ public class CloudAccountService implements StoreBearerTokenSupplier {
                 : (zh ? "登录未完成" : "Sign-in failed");
         String message = success
                 ? (zh
-                        ? "FengYu 已安全连接 Infinia 商店。请返回主程序继续,此页面可以关闭。"
-                        : "FengYu is now connected to the Infinia Store. Please return to "
-                                + "the FengYu app; you can close this tab.")
+                        ? "智流平台已安全连接 iFlow 商店。请返回主程序继续,此页面可以关闭。"
+                        : "iFlow is now connected to the iFlow Store. Please return to "
+                                + "the iFlow app; you can close this tab.")
                 : (zh
-                        ? "授权没有到达 FengYu,请回到主程序重新发起登录。"
-                        : "The authorization did not reach FengYu. Please start the "
-                                + "sign-in again from the FengYu app.");
+                        ? "授权没有到达智流平台,请回到主程序重新发起登录。"
+                        : "The authorization did not reach iFlow. Please start the "
+                                + "sign-in again from the iFlow app.");
         String closeLabel = zh ? "关闭此页面" : "Close this tab";
-        String closeHint = zh ? "若页面未自动关闭,请手动关闭后返回 FengYu。" : null;
+        String closeHint = zh ? "若页面未自动关闭,请手动关闭后返回智流平台。" : null;
         String errorBlock = error == null ? ""
                 : "<p class=\"error\"><span class=\"error-label\">"
                         + (zh ? "错误详情" : "Error") + "</span>"

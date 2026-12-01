@@ -172,7 +172,7 @@ public final class SemanticVersionRange {
 
     private static IllegalArgumentException malformed(String token) {
         return new IllegalArgumentException(
-                "Unsupported FengYu version range token '" + token + "'. " + SUPPORTED_SYNTAX);
+                "Unsupported iFlow version range token '" + token + "'. " + SUPPORTED_SYNTAX);
     }
 
     /** A partially-specified anchor: M, M.m, or a full version (with optional prerelease). */

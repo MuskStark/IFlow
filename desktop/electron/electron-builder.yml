@@ -1,4 +1,4 @@
-# electron-builder configuration for the Infinia desktop shell.
+# electron-builder configuration for the iFlow desktop shell.
 #
 # The release workflow (`.github/workflows/fengyu-release.yml`, `desktop:` job) builds
 # TWO variants from this base config by overriding `directories.output` (and, for the
@@ -19,11 +19,11 @@
 # packaged path; the files entry is harmless redundancy.
 
 appId: fan.summer.fengyu
-productName: Infinia
-copyright: Copyright © 2026 FengYu
+productName: iFlow-Lite
+copyright: Copyright © 2026 iFlow
 
 # Uniform artifact naming: <product>-<version>-<os>-<arch>[<form>].<ext>
-# e.g. Infinia-4.0.0-mac-arm64.dmg, Infinia-4.0.0-linux-x64.AppImage.
+# e.g. iFlow-Lite-4.0.0-mac-arm64.dmg, iFlow-Lite-4.0.0-linux-x64.AppImage.
 # Windows targets override this per-target to distinguish the installer from the unpack-and-run
 # ZIP distribution.
 artifactName: ${productName}-${version}-${platform}-${arch}.${ext}
@@ -86,7 +86,7 @@ extraResources:
 win:
   target:
     - target: nsis       # installer (.exe) — installs to Program Files / user dir.
-    - target: zip        # portable archive — extract once, then run Infinia.exe directly.
+    - target: zip        # portable archive — extract once, then run iFlow.exe directly.
   icon: resources/icon.ico
   artifactName: ${productName}-${version}-${platform}-${arch}-portable.${ext}
 
@@ -114,10 +114,10 @@ nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
-  # Installer form of the artifact name: Infinia-<version>-win-<arch>-setup.exe
+  # Installer form of the artifact name: iFlow-<version>-win-<arch>-setup.exe
   artifactName: ${productName}-${version}-${platform}-${arch}-setup.${ext}
 
 publish:
   provider: github
   owner: MuskStark
-  repo: FengYu
+  repo: FengYu4.0

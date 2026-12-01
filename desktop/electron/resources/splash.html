@@ -8,7 +8,7 @@
        script source, so the inline script IS the whole trusted surface. -->
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;" />
-  <title>Infinia</title>
+  <title>iFlow</title>
   <script>
     // Apply appearance before the first paint. The value comes from Electron's
     // last backend-confirmed theme cache; dark is the safe first-launch default.
@@ -170,21 +170,21 @@
     // Mirror of src/window/splash-i18n.ts MESSAGES/BRAND. Keep in sync.
     var MESSAGES = {
       zh: {
-        'spawning': '正在启动蜂语…',
+        'spawning': '正在启动智流平台…',
         'port-ready': '正在初始化服务…',
         'health-ready': '正在加载工作区…',
         'loading-ui': '即将就绪'
       },
       en: {
-        'spawning': 'Starting FengYu…',
+        'spawning': 'Starting iFlow…',
         'port-ready': 'Initializing service…',
         'health-ready': 'Loading workspace…',
         'loading-ui': 'Almost ready'
       }
     };
     var BRAND = {
-      zh: { name: '蜂语', sub: 'Infinia · FengYu' },
-      en: { name: 'Infinia', sub: 'FengYu · 蜂语' }
+      zh: { name: '智流平台', sub: 'iFlow' },
+      en: { name: 'iFlow', sub: '智流平台' }
     };
 
     function pickLang(query) {

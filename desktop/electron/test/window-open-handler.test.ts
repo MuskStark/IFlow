@@ -319,10 +319,10 @@ describe('createMainWindow navigation guards', () => {
       isDev: false,
       isQuitting: () => false,
     })
-    captured.getURL.mockReturnValue('file:///Applications/Infinia/frontend-dist/index.html#/about')
+    captured.getURL.mockReturnValue('file:///Applications/iFlow/frontend-dist/index.html#/about')
 
     const allowed = vi.fn()
-    captured.willNavigate!({ preventDefault: allowed }, 'file:///Applications/Infinia/frontend-dist/index.html#/settings')
+    captured.willNavigate!({ preventDefault: allowed }, 'file:///Applications/iFlow/frontend-dist/index.html#/settings')
     expect(allowed).not.toHaveBeenCalled()
 
     const blocked = vi.fn()

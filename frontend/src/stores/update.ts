@@ -62,7 +62,7 @@ export const useUpdateStore = defineStore('update', () => {
         const r = await window.fengyu!.checkForUpdates()
         updateAvailable.value = r.updateAvailable
         latestVersion.value = r.version ?? ''
-        releaseUrl.value = r.releaseUrl ?? 'https://github.com/MuskStark/FengYu/releases'
+        releaseUrl.value = r.releaseUrl ?? 'https://github.com/MuskStark/FengYu4.0/releases'
         // Desktop builds don't report currentVersion via the bridge; keep the build-time constant.
         currentVersion.value = __APP_VERSION__
         portableMode.value = false
@@ -71,7 +71,7 @@ export const useUpdateStore = defineStore('update', () => {
         updateAvailable.value = r.updateAvailable
         latestVersion.value = r.latestVersion
         currentVersion.value = r.currentVersion
-        releaseUrl.value = r.releaseUrl || 'https://github.com/MuskStark/FengYu/releases'
+        releaseUrl.value = r.releaseUrl || 'https://github.com/MuskStark/FengYu4.0/releases'
         portableMode.value = r.portableMode
       }
       lastChecked.value = Date.now()

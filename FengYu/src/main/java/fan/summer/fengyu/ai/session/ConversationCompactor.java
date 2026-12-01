@@ -29,7 +29,7 @@ public final class ConversationCompactor {
     public static final int MIN_RECENT_ROUNDS = 2;
     /** Tool results are truncated in summarizer input so the summary call stays cheap and focused. */
     public static final int TOOL_RESULT_TRANSCRIPT_LIMIT = 2_000;
-    public static final String SUMMARY_PREFIX = "[FengYu conversation summary]\n";
+    public static final String SUMMARY_PREFIX = "[iFlow conversation summary]\n";
     public static final String SUMMARY_INSTRUCTIONS = """
             Summarize the supplied earlier conversation for use as context in later turns.
             Produce concise plain markdown with these sections, in order:

@@ -191,7 +191,7 @@ async function downloadAndInstall(): Promise<UpdateInstallResult> {
       releasePortableUpdate()
       // app.quit() triggers before-quit → the backend tree is force-killed (the graceful-quit
       // handler skips its wait for update restarts via markUpdateInstallRestart) → the armed
-      // bat waits for this PID to exit, robocopies the remainder, and relaunches Infinia.exe.
+      // bat waits for this PID to exit, robocopies the remainder, and relaunches iFlow.exe.
       markUpdateInstallRestart()
       // A renderer beforeunload (FlowBuilder's unsaved-changes guard) silently vetoes window
       // close in Electron and ABORTS app.quit() — the shell process would linger while the
@@ -292,9 +292,9 @@ function confirmNativeInstall(version: string | null, notes?: string): boolean {
     buttons: ['Install', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
-    title: 'Update Infinia',
+    title: 'Update iFlow',
     message: version
-      ? `Download and install Infinia ${version}${fromSource} now?`
+      ? `Download and install iFlow ${version}${fromSource} now?`
       : `Download and install the update${fromSource} now?`,
     ...(detail ? { detail } : {}),
   })

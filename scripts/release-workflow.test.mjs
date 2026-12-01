@@ -155,7 +155,7 @@ test('UOS variant bakes fengyu.uos, bundles the JRE, and stays Linux-only', () =
   // main process (src/desktop/uos.ts) switches to no-sandbox launch mode, and it must bundle
   // the jlink JRE (UOS targets cannot assume a system Java 21). Linux targets only — it is
   // built with --linux and must never grow win/mac targets.
-  assert.match(uosBuilderConfig, /productName: Infinia-UOS/)
+  assert.match(uosBuilderConfig, /productName: iFlow-UOS/)
   assert.match(uosBuilderConfig, /uos: true/)
   assert.match(uosBuilderConfig, /from: resources\/jre/)
   assert.match(uosBuilderConfig, /from: resources\/binaries\/FengYu\.jar/)
@@ -188,7 +188,7 @@ test('desktop job builds the UOS variant on Linux after the jlink JRE exists', (
 })
 
 test('release body documents the UOS no-sandbox artifacts', () => {
-  assert.match(workflow, /Infinia-UOS-\*-linux-x64\.AppImage/)
+  assert.match(workflow, /iFlow-UOS-\*-linux-x64\.AppImage/)
   assert.match(workflow, /no-sandbox/)
 })
 
@@ -199,7 +199,7 @@ test('pre-release copy applies to RCs without mislabeling them as Alpha', () => 
 
 test('release describes ZIP extraction and no longer publishes self-extracting portable executables', () => {
   assert.match(workflow, /\*-win-x64-portable\.zip/)
-  assert.match(workflow, /run `Infinia\.exe`/)
+  assert.match(workflow, /run `iFlow.exe`/)
   assert.doesNotMatch(workflow, /portable\.exe/)
 })
 

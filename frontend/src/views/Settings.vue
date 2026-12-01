@@ -72,7 +72,7 @@ const guardSaving = ref(false)
 const guardError = ref<string | null>(null)
 const localHooksJson = ref('[]')
 const guardRuleCount = computed(() => Object.values(settings.permissionRules).reduce((count, rules) => count + rules.length, 0))
-const HOOKS_PLACEHOLDER = '[{"name":"audit","event":"post_tool_use","matcher":".*","type":"command","command":"logger -t fengyu","timeoutSeconds":5}]'
+const HOOKS_PLACEHOLDER = '[{"name":"audit","event":"post_tool_use","matcher":".*","type":"command","command":"logger -t iflow","timeoutSeconds":5}]'
 
 watch(() => settings.hooksJson, (next) => { localHooksJson.value = next }, { immediate: true })
 

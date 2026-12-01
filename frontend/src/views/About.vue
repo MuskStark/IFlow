@@ -35,10 +35,10 @@ function openReleasePage() {
 const isDesktop = computed(() => typeof window !== 'undefined' && window.fengyu?.desktop === true)
 const isMacDesktop = computed(() => isDesktop.value && navigator.userAgent.toLowerCase().includes('mac'))
 
-const REPO = 'https://github.com/MuskStark/FengYu'
-const DOCS = 'https://muskstark.github.io/FengYu/'
+const REPO = 'https://github.com/MuskStark/FengYu4.0'
+const DOCS = 'https://muskstark.github.io/FengYu4.0/'
 const AUTHOR_URL = 'https://github.com/MuskStark'
-const LICENSE_URL = 'https://github.com/MuskStark/FengYu/blob/main/LICENSE'
+const LICENSE_URL = 'https://github.com/MuskStark/FengYu4.0/blob/main/LICENSE'
 
 // Backend dependencies — core libraries used by the main app (FengYu/pom.xml),
 // excluding libraries that belong only to official plugins (Excel: POI/Fesod,
@@ -184,14 +184,14 @@ const frontendDeps = [
             <i class="mdi mdi-github" />
             <span>{{ $t('about.repository') }}</span>
           </div>
-          <a class="about-link" :href="REPO" target="_blank" rel="noopener noreferrer">github.com/MuskStark/FengYu</a>
+          <a class="about-link" :href="REPO" target="_blank" rel="noopener noreferrer">github.com/MuskStark/FengYu4.0</a>
         </div>
         <div class="cx-setting-row">
           <div class="cx-setting-row__label">
             <i class="mdi mdi-book-open-variant" />
             <span>{{ $t('about.docs') }}</span>
           </div>
-          <a class="about-link" :href="DOCS" target="_blank" rel="noopener noreferrer">muskstark.github.io/FengYu</a>
+          <a class="about-link" :href="DOCS" target="_blank" rel="noopener noreferrer">muskstark.github.io/FengYu4.0</a>
         </div>
       </div>
 

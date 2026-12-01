@@ -10,7 +10,7 @@ import java.util.List;
 final class ToolResultContextLimiter {
 
     static final int MAX_RESPONSE_CHARS = 64 * 1024;
-    private static final String MARKER = "\n\n... [FengYu omitted %d middle characters] ...\n\n";
+    private static final String MARKER = "\n\n... [iFlow omitted %d middle characters] ...\n\n";
 
     private ToolResultContextLimiter() {
     }

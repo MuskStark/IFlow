@@ -393,7 +393,7 @@ public final class AiToolRegistry {
 
     private static String workflowToolDescription(String name, String description) {
         String detail = description == null || description.isBlank() ? "" : ": " + description;
-        return "Run the published FengYu workflow '" + name + "'" + detail;
+        return "Run the published iFlow workflow '" + name + "'" + detail;
     }
 
     private ToolDescriptor descriptor(String id, String pluginId, ToolDefinition definition,

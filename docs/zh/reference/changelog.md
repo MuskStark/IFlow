@@ -17,6 +17,15 @@ lang: zh-CN
 
 ---
 
+## [Unreleased]
+
+### ✨ Added
+- **Compose and batch editors can apply system fonts.** A font picker in the rich-text toolbar
+  lists the font families installed on this machine — enumerated by the email worker through the
+  new `email_fonts_list` RPC, with a standard-family fallback where enumeration is unavailable.
+  `font-family` now survives both the iframe and Worker sanitizers, so a chosen font renders for
+  every recipient that has it installed.
+
 ## [4.0.4] — 2026-10-19
 
 ### 🐛 Fixed

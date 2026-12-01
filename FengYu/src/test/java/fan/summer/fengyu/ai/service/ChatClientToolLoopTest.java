@@ -75,7 +75,7 @@ class ChatClientToolLoopTest {
         assertEquals(1, summaries.get());
         assertNotNull(streamedPrompt.get());
         String sent = streamedPrompt.get().getContents();
-        assertTrue(sent.contains("[FengYu conversation summary]"));
+        assertTrue(sent.contains("[iFlow conversation summary]"));
         assertTrue(sent.contains("preserved goals and decisions"));
         assertTrue(sent.contains("user-10"));
         assertFalse(sent.contains("user-1 "));

@@ -19,7 +19,7 @@ Email Center (`fan.summer.email`) is an official sandboxed `.fyp`. Its bilingual
 
 ## Rich text and Word paste
 
-The Compose and Batch editors preserve an email-safe subset when content is copied from Word: headings, font size and color, bold/italic/underline, alignment, lists, links, and tables. Word-private markup, scripts, unsafe URLs/CSS, and embedded Word images are removed. Both the iframe and Worker sanitize the HTML, and the Worker derives a plain-text alternative when needed.
+The Compose and Batch editors preserve an email-safe subset when content is copied from Word: headings, font family, font size and color, bold/italic/underline, alignment, lists, links, and tables. Word-private markup, scripts, unsafe URLs/CSS, and embedded Word images are removed. Both the iframe and Worker sanitize the HTML, and the Worker derives a plain-text alternative when needed. The toolbar's font picker lists the font families installed on this machine (enumerated by the worker's `email_fonts_list`), falling back to standard families where enumeration is unavailable.
 
 ## Filename-tag batch rules
 

@@ -81,7 +81,7 @@ class SelfUpdateRedirectTest {
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> service.sendFollowingRedirects(base.resolve("loop"),
-                        Duration.ofSeconds(5), "Infinia.jar"));
+                        Duration.ofSeconds(5), "iFlow.jar"));
         assertTrue(error.getMessage().contains("redirects"),
                 "the loop must end at the hop cap: " + error.getMessage());
     }

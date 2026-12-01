@@ -40,7 +40,7 @@ class UnifiedCatalogEntryTest {
     @Test
     void storeSourceHoldsOriginAndUrl() {
         var src = new StoreSource("fengyu-default", StoreSourceType.FENGYU,
-            "https://example.com/catalog.json", "FengYu Default");
+            "https://example.com/catalog.json", "iFlow Default");
         assertEquals(StoreSourceType.FENGYU, src.sourceType());
         assertEquals("fengyu-default", src.origin());
     }

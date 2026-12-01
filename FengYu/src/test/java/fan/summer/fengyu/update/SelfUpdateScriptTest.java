@@ -54,9 +54,9 @@ class SelfUpdateScriptTest {
         String previous = System.getProperty("sun.java.command");
         try {
             System.setProperty("sun.java.command",
-                    "fan.summer.fengyu.HeadlessLauncher -jar /opt/fengyu/Infinia.jar"
+                    "fan.summer.fengyu.HeadlessLauncher -jar /opt/fengyu/iFlow.jar"
                             + " --port=24056 --token=leak-me");
-            List<String> cmd = service.buildRelaunchCommand(Path.of("/opt/fengyu/Infinia.jar"), "java");
+            List<String> cmd = service.buildRelaunchCommand(Path.of("/opt/fengyu/iFlow.jar"), "java");
             assertTrue(cmd.contains("java"), cmd.toString());
             assertTrue(cmd.contains("-jar"), cmd.toString());
             assertTrue(cmd.contains("--port=24056"), "non-token flags must survive: " + cmd);
@@ -74,9 +74,9 @@ class SelfUpdateScriptTest {
     @Test
     void posixScriptExportsTheTokenAsEnvironmentAndNeverWritesItIntoArgv() {
         String body = SelfUpdateService.renderPosixScript(4242L,
-                Path.of("/opt/fengyu/Infinia.jar"), Path.of("/tmp/staged.jar"),
-                Path.of("/opt/fengyu/Infinia.jar.bak"),
-                List.of("java", "-jar", "/opt/fengyu/Infinia.jar", "--port=24056"),
+                Path.of("/opt/fengyu/iFlow.jar"), Path.of("/tmp/staged.jar"),
+                Path.of("/opt/fengyu/iFlow.jar.bak"),
+                List.of("java", "-jar", "/opt/fengyu/iFlow.jar", "--port=24056"),
                 "4.0.1", TOKEN);
         assertTrue(body.contains("export FENGYU_AUTH_TOKEN=" + TOKEN + "\n"),
                 "token must ride the environment: " + body);
@@ -87,9 +87,9 @@ class SelfUpdateScriptTest {
     @Test
     void posixScriptWithNoTokenEmitsNoCredentialMaterial() {
         String body = SelfUpdateService.renderPosixScript(4242L,
-                Path.of("/opt/fengyu/Infinia.jar"), Path.of("/tmp/staged.jar"),
-                Path.of("/opt/fengyu/Infinia.jar.bak"),
-                List.of("java", "-jar", "/opt/fengyu/Infinia.jar"), "4.0.1", "");
+                Path.of("/opt/fengyu/iFlow.jar"), Path.of("/tmp/staged.jar"),
+                Path.of("/opt/fengyu/iFlow.jar.bak"),
+                List.of("java", "-jar", "/opt/fengyu/iFlow.jar"), "4.0.1", "");
         assertFalse(body.contains("FENGYU_AUTH_TOKEN"), body);
     }
 
@@ -104,9 +104,9 @@ class SelfUpdateScriptTest {
     @Test
     void windowsScriptSetsTheTokenViaEnvironmentAndStaysAsciiSafe() {
         String body = SelfUpdateService.renderWindowsScript(4242L,
-                Path.of("C:\\fengyu\\Infinia.jar"), Path.of("C:\\fengyu\\staged.jar"),
-                Path.of("C:\\fengyu\\Infinia.jar.bak"),
-                List.of("java", "-jar", "C:\\fengyu\\Infinia.jar", "--port=24056"),
+                Path.of("C:\\fengyu\\iFlow.jar"), Path.of("C:\\fengyu\\staged.jar"),
+                Path.of("C:\\fengyu\\iFlow.jar.bak"),
+                List.of("java", "-jar", "C:\\fengyu\\iFlow.jar", "--port=24056"),
                 "4.0.1", TOKEN);
         // cmd parses .bat in the OEM code page; the leading chcp lets the UTF-8 file (and any
         // non-ASCII install path in it) decode correctly on CJK Windows.
@@ -143,7 +143,7 @@ class SelfUpdateScriptTest {
             System.setProperty("fengyu.runtime.dir", runtimeRoot.toString());
             System.setProperty("fengyu.auth.token", TOKEN);
             Path script = service.writeRestartScript(
-                    runtimeRoot.resolve("Infinia.jar"), runtimeRoot.resolve("staged.jar"), "4.0.1");
+                    runtimeRoot.resolve("iFlow.jar"), runtimeRoot.resolve("staged.jar"), "4.0.1");
             assertEquals(EnumSet.of(
                     PosixFilePermission.OWNER_READ,
                     PosixFilePermission.OWNER_WRITE,
@@ -166,7 +166,7 @@ class SelfUpdateScriptTest {
         try {
             System.setProperty("fengyu.runtime.dir", runtimeRoot.toString());
             assertThrows(IllegalStateException.class, () -> service.writeRestartScript(
-                    runtimeRoot.resolve("Infinia.jar"), runtimeRoot.resolve("staged.jar"),
+                    runtimeRoot.resolve("iFlow.jar"), runtimeRoot.resolve("staged.jar"),
                     "4.0.0 && curl evil"));
             assertFalse(Files.exists(runtimeRoot.resolve("runtime-files")),
                     "the aborted update must not even create the script directory");

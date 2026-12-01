@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SelfUpdateSignatureTest {
 
     private static final byte[] CHECKSUMS =
-            "abc123  Infinia.jar\n".getBytes(StandardCharsets.UTF_8);
+            "abc123  iFlow.jar\n".getBytes(StandardCharsets.UTF_8);
 
     private static KeyPair ed25519() throws Exception {
         return KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
@@ -57,7 +57,7 @@ class SelfUpdateSignatureTest {
     void signatureOverDifferentBytesIsRejected() throws Exception {
         KeyPair release = ed25519();
         byte[] signature = sign(release,
-                "evil999  Infinia.jar\n".getBytes(StandardCharsets.UTF_8));
+                "evil999  iFlow.jar\n".getBytes(StandardCharsets.UTF_8));
         IllegalStateException rejected = assertThrows(IllegalStateException.class, () ->
                 SelfUpdateService.verifyReleaseSignature(
                         release.getPublic().getEncoded(), CHECKSUMS, signature));

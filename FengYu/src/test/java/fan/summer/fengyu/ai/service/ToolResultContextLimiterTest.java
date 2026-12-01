@@ -25,7 +25,7 @@ class ToolResultContextLimiterTest {
         String limited = ToolResultContextLimiter.limit(source);
         assertTrue(limited.startsWith("H".repeat(100)));
         assertTrue(limited.endsWith("T".repeat(100)));
-        assertTrue(limited.contains("FengYu omitted"));
+        assertTrue(limited.contains("iFlow omitted"));
         assertTrue(limited.length() <= ToolResultContextLimiter.MAX_RESPONSE_CHARS);
         assertTrue(limited.length() < source.length());
     }

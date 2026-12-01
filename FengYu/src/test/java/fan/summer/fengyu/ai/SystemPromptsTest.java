@@ -11,7 +11,7 @@ class SystemPromptsTest {
     void defaultChatPromptDefinesProductAndRuntimeGuardrails() {
         String prompt = SystemPrompts.DEFAULT_CHAT;
 
-        assertTrue(prompt.contains("Infinia (FengYu / 蜂语)"), prompt);
+        assertTrue(prompt.contains("iFlow (智流平台)"), prompt);
         assertTrue(prompt.contains("Reply in the user's language"), prompt);
         assertTrue(prompt.contains("Capabilities are dynamic"), prompt);
         assertTrue(prompt.contains("actually available in this conversation"), prompt);

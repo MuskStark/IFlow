@@ -61,6 +61,8 @@ import fan.summer.email.contract.EmailContract.EmailContactsImportPreviewInput;
 import fan.summer.email.contract.EmailContract.EmailContactsImportPreviewOutput;
 import fan.summer.email.contract.EmailContract.EmailContactsQueryInput;
 import fan.summer.email.contract.EmailContract.EmailContactsQueryOutput;
+import fan.summer.email.contract.EmailContract.EmailFontsListInput;
+import fan.summer.email.contract.EmailContract.EmailFontsListOutput;
 import fan.summer.email.contract.EmailContract.EmailImapFoldersInput;
 import fan.summer.email.contract.EmailContract.EmailImapFoldersOutput;
 import fan.summer.email.contract.EmailContract.EmailSendBatchInput;
@@ -161,7 +163,9 @@ public final class EmailWorkerMain {
             .method(PluginMethods.EMAIL_ARCHIVE_FETCH_CANCEL, EmailArchiveFetchCancelInput.class, EmailArchiveFetchCancelOutput.class, h::collectCancel)
             .method(PluginMethods.EMAIL_ARCHIVE_QUERY, EmailArchiveQueryInput.class, EmailArchiveQueryOutput.class, h::queryArchive)
             .method(PluginMethods.EMAIL_ARCHIVE_DETAIL, EmailArchiveDetailInput.class, EmailArchiveDetailOutput.class, h::archiveDetail)
-            .method(PluginMethods.EMAIL_IMAP_FOLDERS, EmailImapFoldersInput.class, EmailImapFoldersOutput.class, h::listFolders);
+            .method(PluginMethods.EMAIL_IMAP_FOLDERS, EmailImapFoldersInput.class, EmailImapFoldersOutput.class, h::listFolders)
+            // System fonts for the compose editor (UI-only support RPC, no AI exposure).
+            .method(PluginMethods.EMAIL_FONTS_LIST, EmailFontsListInput.class, EmailFontsListOutput.class, h::listFonts);
     }
 
     static EmailRpcHandlers handlers(Map<String, String> environment) {

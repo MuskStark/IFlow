@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
@@ -14,7 +14,9 @@ import TableRow from '@tiptap/extension-table-row'
 import TableHeader from '@tiptap/extension-table-header'
 import TableCell from '@tiptap/extension-table-cell'
 import { FontSize } from '../extensions/FontSize'
+import { FontFamily } from '../extensions/FontFamily'
 import { plainTextFromHtml, sanitizeEmailHtml, shouldApplyExternalContent } from '../richText'
+import { FALLBACK_FONT_FAMILIES, loadSystemFonts } from '../systemFonts'
 
 const props = withDefaults(defineProps<{ modelValue?: string; disabled?: boolean }>(), { modelValue: '', disabled: false })
 const emit = defineEmits<{
@@ -25,6 +27,7 @@ const { t } = useI18n()
 const pasteNotice = ref(false)
 const linkDialog = ref(false)
 const linkHref = ref('')
+const fontFamilies = ref<string[]>(FALLBACK_FONT_FAMILIES)
 
 // IME composition state. While a CJK IME is composing, the parent echoes our
 // emitted HTML back via v-model; writing it back with setContent would tear down
@@ -47,6 +50,7 @@ const editor = useEditor({
     Underline,
     TextStyle,
     FontSize,
+    FontFamily,
     Color,
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     Link.configure({ openOnClick: false, protocols: ['http', 'https', 'mailto'] }),
@@ -73,7 +77,14 @@ watch(() => props.modelValue, value => {
   }
 })
 watch(() => props.disabled, value => editor.value?.setEditable(!value))
+onMounted(() => { loadSystemFonts().then(families => { fontFamilies.value = families }) })
 onBeforeUnmount(() => editor.value?.destroy())
+
+function applyFontFamily(family: string): void {
+  // An empty value clears the attribute (the official FontFamily extension's unset), matching how
+  // setMark merges a null attribute off the textStyle mark.
+  editor.value?.chain().focus().setMark('textStyle', { fontFamily: family || null }).run()
+}
 
 function openLinkDialog(): void {
   linkHref.value = editor.value?.getAttributes('link').href as string | undefined ?? 'https://'
@@ -100,6 +111,10 @@ function onPaste(): void {
       <v-btn size="small" variant="text" :aria-label="t('editor.underline')" @click="editor?.chain().focus().toggleUnderline().run()"><u>U</u></v-btn>
       <select :aria-label="t('editor.heading')" @change="editor?.chain().focus().toggleHeading({ level: Number(($event.target as HTMLSelectElement).value) as 1 | 2 | 3 }).run()">
         <option value="1">H1</option><option value="2">H2</option><option value="3">H3</option>
+      </select>
+      <select :aria-label="t('editor.font')" @change="applyFontFamily(($event.target as HTMLSelectElement).value)">
+        <option value="">{{ t('editor.fontDefault') }}</option>
+        <option v-for="family in fontFamilies" :key="family" :value="family" :style="{ fontFamily: `'${family}'` }">{{ family }}</option>
       </select>
       <select :aria-label="t('editor.fontSize')" @change="editor?.chain().focus().setMark('textStyle', { fontSize: ($event.target as HTMLSelectElement).value }).run()">
         <option value="12px">12</option><option value="14px">14</option><option value="16px">16</option><option value="20px">20</option><option value="24px">24</option>

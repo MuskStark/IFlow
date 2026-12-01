@@ -29,6 +29,7 @@ public final class PluginMethods {
   public static final String EMAIL_CONTACTS_IMPORT_COMMIT = "email_contacts_import_commit";
   public static final String EMAIL_CONTACTS_IMPORT_PREVIEW = "email_contacts_import_preview";
   public static final String EMAIL_CONTACTS_QUERY = "email_contacts_query";
+  public static final String EMAIL_FONTS_LIST = "email_fonts_list";
   public static final String EMAIL_IMAP_FOLDERS = "email_imap_folders";
   public static final String EMAIL_SEND_BATCH = "email_send_batch";
   public static final String EMAIL_SEND_RECORDS_QUERY = "email_send_records_query";

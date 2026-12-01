@@ -20,6 +20,7 @@ import fan.summer.fengyu.plugin.email.service.EmailArchiveService;
 import fan.summer.fengyu.plugin.email.service.EmailHtmlSanitizer;
 import fan.summer.fengyu.plugin.email.service.EmailSendService;
 import fan.summer.fengyu.plugin.email.service.PendingSendService;
+import fan.summer.fengyu.plugin.email.service.SystemFontService;
 import fan.summer.fengyu.sdk.Jobs;
 import fan.summer.fengyu.sdk.PluginMessages;
 import fan.summer.fengyu.sdk.RpcContext;
@@ -96,6 +97,8 @@ import fan.summer.email.contract.EmailContract.EmailContactsImportPreviewOutput.
 import fan.summer.email.contract.EmailContract.EmailContactsQueryInput;
 import fan.summer.email.contract.EmailContract.EmailContactsQueryOutput;
 import fan.summer.email.contract.EmailContract.EmailContactsQueryOutput.EmailContactsQueryOutputContacts;
+import fan.summer.email.contract.EmailContract.EmailFontsListInput;
+import fan.summer.email.contract.EmailContract.EmailFontsListOutput;
 import fan.summer.email.contract.EmailContract.EmailImapFoldersInput;
 import fan.summer.email.contract.EmailContract.EmailImapFoldersOutput;
 import fan.summer.email.contract.EmailContract.EmailSendBatchInput;
@@ -194,6 +197,7 @@ public final class EmailRpcHandlers implements AutoCloseable {
     private final PendingSendService pending;
     private final EmailArchiveService archive;
     private final EmailHtmlSanitizer htmlSanitizer = new EmailHtmlSanitizer();
+    private final SystemFontService systemFonts = new SystemFontService();
     private final Jobs jobs = new Jobs();
 
     public EmailRpcHandlers(EmailDatabase database, CredentialCipher cipher) {
@@ -279,6 +283,15 @@ public final class EmailRpcHandlers implements AutoCloseable {
             ctx.logger().info("IMAP folder list for account {}: {} folder(s)", accountId, value.folders().size());
             return new EmailImapFoldersOutput(value.folders(), true, t("em.folder.found", value.folders().size()));
         }, s -> new EmailImapFoldersOutput(null, false, s));
+    }
+
+    // ── system fonts (compose editor support; UI-only, no AI exposure) ─────
+
+    public EmailFontsListOutput listFonts(EmailFontsListInput input, RpcContext ctx) {
+        return result(ctx, () -> {
+            List<String> families = systemFonts.list();
+            return new EmailFontsListOutput(families, true, t("em.fonts.found", families.size()));
+        }, s -> new EmailFontsListOutput(null, false, s));
     }
 
     // ── contacts / tags / address book ──────────────────────────────────────

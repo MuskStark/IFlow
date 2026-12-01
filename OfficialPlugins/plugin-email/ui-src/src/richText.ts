@@ -2,7 +2,7 @@ import DOMPurify from 'dompurify'
 
 const ALLOWED_TAGS = ['p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'u',
   'ol', 'ul', 'li', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'blockquote', 'span']
-const SAFE_STYLES = new Set(['text-align', 'color', 'background-color', 'font-size', 'font-weight',
+const SAFE_STYLES = new Set(['text-align', 'color', 'background-color', 'font-size', 'font-family', 'font-weight',
   'font-style', 'text-decoration', 'border', 'border-color', 'border-style', 'border-width'])
 
 export function sanitizeEmailHtml(input: string): string {

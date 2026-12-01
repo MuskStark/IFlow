@@ -23,6 +23,17 @@ class EmailHtmlSanitizerTest {
     }
 
     @Test
+    void keepsFontFamilyForSystemFontsAndDropsHostileValues() {
+        String clean = new EmailHtmlSanitizer().sanitize(
+            "<p style=\"font-family: 'PingFang SC'; color: red\">Hello</p>"
+            + "<p style=\"font-family: Arial; font-family: url(javascript:alert(1))\">Evil</p>");
+
+        assertTrue(clean.contains("font-family: 'PingFang SC'"));
+        assertTrue(clean.contains("font-family: Arial"));
+        assertFalse(clean.contains("url("));
+    }
+
+    @Test
     void derivesReadablePlainTextFromSanitizedHtml() {
         String plain = new EmailHtmlSanitizer().toPlainText("<h2>Hello</h2><p>Quarterly <b>report</b></p>");
         assertTrue(plain.contains("Hello"));

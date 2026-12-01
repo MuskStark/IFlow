@@ -18,6 +18,14 @@ describe('email-safe rich text', () => {
     expect(clean).not.toContain('position')
     expect(plainTextFromHtml(clean)).toBe('Report')
   })
+
+  it('keeps a system font family and strips hostile font-family values', () => {
+    const clean = sanitizeEmailHtml(`<p style="font-family: 'PingFang SC'">你好</p>`
+      + `<p style="font-family: url(javascript:alert(1))">Evil</p>`)
+    expect(clean).toContain("font-family: 'PingFang SC'")
+    expect(clean).not.toContain('url(')
+    expect(clean).not.toContain('javascript:')
+  })
 })
 
 describe('shouldApplyExternalContent (IME composition guard)', () => {

@@ -301,6 +301,14 @@ export type EmailContactsQueryOutput = {
   summary: string
 }
 
+export type EmailFontsListInput = {}
+
+export type EmailFontsListOutput = {
+  fonts: string[]
+  success: boolean
+  summary: string
+}
+
 export type EmailImapFoldersInput = {
   accountId: number
 }
@@ -458,6 +466,7 @@ export interface PluginRpc {
   email_contacts_import_commit(input: EmailContactsImportCommitInput, options?: InvokeOptions): Promise<EmailContactsImportCommitOutput>
   email_contacts_import_preview(input: EmailContactsImportPreviewInput, options?: InvokeOptions): Promise<EmailContactsImportPreviewOutput>
   email_contacts_query(input: EmailContactsQueryInput, options?: InvokeOptions): Promise<EmailContactsQueryOutput>
+  email_fonts_list(input: EmailFontsListInput, options?: InvokeOptions): Promise<EmailFontsListOutput>
   email_imap_folders(input: EmailImapFoldersInput, options?: InvokeOptions): Promise<EmailImapFoldersOutput>
   email_send_batch(input: EmailSendBatchInput, options?: InvokeOptions): Promise<EmailSendBatchOutput>
   email_send_records_query(input: EmailSendRecordsQueryInput, options?: InvokeOptions): Promise<EmailSendRecordsQueryOutput>
@@ -498,6 +507,7 @@ export function createPluginRpc(client: FengYuClient): PluginRpc {
     email_contacts_import_commit: (input, options) => client.invoke<EmailContactsImportCommitOutput>('email_contacts_import_commit', input, options),
     email_contacts_import_preview: (input, options) => client.invoke<EmailContactsImportPreviewOutput>('email_contacts_import_preview', input, options),
     email_contacts_query: (input, options) => client.invoke<EmailContactsQueryOutput>('email_contacts_query', input, options),
+    email_fonts_list: (input, options) => client.invoke<EmailFontsListOutput>('email_fonts_list', input, options),
     email_imap_folders: (input, options) => client.invoke<EmailImapFoldersOutput>('email_imap_folders', input, options),
     email_send_batch: (input, options) => client.invoke<EmailSendBatchOutput>('email_send_batch', input, options),
     email_send_records_query: (input, options) => client.invoke<EmailSendRecordsQueryOutput>('email_send_records_query', input, options),

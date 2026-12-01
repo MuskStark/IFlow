@@ -19,7 +19,7 @@ public final class EmailHtmlSanitizer {
         .addAttributes(":all", "style");
 
     private static final Set<String> SAFE_STYLE_NAMES = Set.of(
-        "text-align", "color", "background-color", "font-size", "font-weight",
+        "text-align", "color", "background-color", "font-size", "font-family", "font-weight",
         "font-style", "text-decoration", "border", "border-color", "border-style", "border-width");
 
     public String sanitize(String html) {

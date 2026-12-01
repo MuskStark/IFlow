@@ -106,7 +106,7 @@ class EmailWorkerMainTest {
             "email_tag_save", "email_tags_list", "email_tag_delete", "email_tags_assign",
             "email_config_save", "email_configs_list", "email_config_find", "email_config_delete",
             "email_batch_preview", "email_send_records_query", "email_archive_detail", "confirm_send", "reject_send",
-            "email_contacts_import_preview", "email_contacts_import_commit");
+            "email_contacts_import_preview", "email_contacts_import_commit", "email_fonts_list");
         String input = methods.stream().map(method -> request(methods.indexOf(method) + 1, method, Map.of()).json())
             .reduce("", (left, right) -> left + right + "\n");
 

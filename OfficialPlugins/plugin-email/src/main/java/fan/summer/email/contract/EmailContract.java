@@ -114,6 +114,12 @@ public interface EmailContract {
     }
 
     @FengYuContract
+    interface SystemFontRpc {
+    @FengYuRpc(name = "email_fonts_list", description = "List the font family names installed on this machine for the compose editor. No AI exposure: the editor UI only.")
+    EmailFontsListOutput email_fonts_list(EmailFontsListInput input, RpcContext context);
+    }
+
+    @FengYuContract
     interface SendRpc {
     @FengYuRpc(name = "email_send_batch", description = "Prepare an attachment-matched batch send for confirmation without sending.")
     @FengYuAiTool(description = "Prepare attachment-matched batch messages for confirmation without sending.", effect = FengYuAiTool.ToolEffect.WRITE)
@@ -806,6 +812,16 @@ public interface EmailContract {
           List<Integer> tagIds
       ) {}
     }
+
+    public record EmailFontsListInput() {}
+
+    public record EmailFontsListOutput(
+        @FengYuField(required = true)
+        List<String> fonts,
+        boolean success,
+        @FengYuField(required = true)
+        String summary
+    ) {}
 
     public record EmailImapFoldersInput(
         int accountId

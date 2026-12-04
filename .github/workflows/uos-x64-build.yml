@@ -104,7 +104,7 @@ jobs:
 
       - name: Build official plugins (.fyp)
         run: |
-          for plugin in markdown excel email offlinepython; do
+          for plugin in markdown excel email offlinepython webkiosk; do
             node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
           done
 

@@ -44,6 +44,7 @@ lang: zh-CN
 | **邮件中心** | 多账户 SMTP 确认式发送、通讯录、手动 IMAP 收取、归档，以及九个 AI 工具。 | [邮件中心](/zh/plugins/email-center) |
 | **Markdown 编辑器** | 在内置编辑器中编辑与预览 Markdown。 | [Markdown 插件](/zh/plugins/official-markdown) |
 | **Offline Python 构建器** | 以异步任务构建可离线安装的 Python wheelhouse（通过 `pip download` 完整解析依赖），并支持校验与部署。 | [Offline Python](/zh/plugins/official-offlinepython) |
+| **网页大屏浏览器** | 把网页大屏常驻在无人值守的全屏显示上——独立的大屏浏览器窗口配持久登录档案、在页面泄漏拖垮页签前自动刷新的内存守卫，以及自动重启看门狗。仅做展示，不是浏览器自动化。 | [网页大屏浏览器插件](/zh/plugins/official-webkiosk) |
 | **浏览器代理** | 基于 Electron 原生引擎的内置浏览器自动化——21 个按副作用分类的工具，覆盖隔离上下文、有状态标签页、稳定 ref、交互、多模态截图、批处理与执行 JS。仅桌面端。 | [浏览器能力](/zh/plugins/official-browser) |
 | **电脑操作（Computer Use）** | ChatGPT 桌面版式屏幕控制：捕获真实屏幕（视觉 PNG），随后点击、输入、滚动、拖拽、启动/聚焦应用——输入动作均需每轮审批，并提供设置页总开关。Windows 开箱即用（无需额外权限），macOS 需授予屏幕录制 + 辅助功能权限。仅桌面端。 | [电脑操作](/zh/guide/ai-chat#电脑操作-computer-use) |
 | **多数据库** | 首次启动向导可选择 H2、SQLite、MySQL 或 PostgreSQL，密码采用 AES-GCM 加密。 | [数据库指南](/zh/guide/database) |

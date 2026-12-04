@@ -51,6 +51,7 @@ const enSidebar = {
       { text: 'Official: Excel', link: '/en/plugins/official-excel' },
       { text: 'Official: Email Center', link: '/en/plugins/email-center' },
       { text: 'Official: Offline Python', link: '/en/plugins/official-offlinepython' },
+      { text: 'Official: Web Kiosk', link: '/en/plugins/official-webkiosk' },
       { text: 'Built-in: Browser Capability', link: '/en/plugins/official-browser' },
       { text: 'Pitfalls', link: '/en/plugins/pitfalls' }
     ]},
@@ -114,6 +115,7 @@ const zhSidebar = {
       { text: '官方插件：Excel', link: '/zh/plugins/official-excel' },
       { text: '官方插件：邮件中心', link: '/zh/plugins/email-center' },
       { text: '官方插件：Offline Python', link: '/zh/plugins/official-offlinepython' },
+      { text: '官方插件：网页大屏浏览器', link: '/zh/plugins/official-webkiosk' },
       { text: '内置能力：浏览器', link: '/zh/plugins/official-browser' },
       { text: '常见陷阱', link: '/zh/plugins/pitfalls' }
     ]},

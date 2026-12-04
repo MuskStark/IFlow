@@ -20,6 +20,17 @@ lang: zh-CN
 ## [Unreleased]
 
 ### ✨ Added
+- **New official plugin: Web Kiosk (`fan.summer.webkiosk`).** Keeps one web dashboard on an
+  unattended fullscreen display: the worker launches a locally installed Chromium-family browser
+  (Edge, Chrome, Chromium, UOS/360; Firefox is not supported) with `--kiosk`, a persistent login
+  profile under the plugin's private data directory, and a loopback DevTools connection driven
+  over the JDK's built-in WebSocket. A memory guard samples the page heap and DOM node count and
+  reloads leaking dashboards before the tab dies, an optional automatic login refills the login
+  form (selectors optional, password stored owner-only in the plugin data directory and never
+  returned by the RPC API), and a watchdog relaunches the window after a browser exit or renderer
+  crash with 2 s → 60 s backoff. Pure UI — seven RPCs for its panel, no AI tools, `network`
+  permission only; it is a display-only kiosk, not browser automation (the built-in Browser
+  Capability remains the automation surface).
 - **Compose and batch editors can apply system fonts.** A font picker in the rich-text toolbar
   lists the font families installed on this machine — enumerated by the email worker through the
   new `email_fonts_list` RPC, with a standard-family fallback where enumeration is unavailable.

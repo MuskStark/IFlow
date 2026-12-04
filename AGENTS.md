@@ -30,7 +30,7 @@ in build order:
 |---|---|
 | `toolchain/sdk-java` | **Independently versioned** Java Worker SDK (`fan.summer.fengyu.sdk:fengyu-plugin-sdk`). Does not inherit the parent; kept in the reactor only so local installs work. |
 | `toolchain/devkit-java` | **Independently versioned** Java dev kit (`fan.summer.fengyu.sdk:fengyu-plugin-devkit`) — the in-IDE loopback dev server. Same versioning rules as `sdk-java`. |
-| `OfficialPlugins` | Aggregator for official plugins (`plugin-markdown`, `plugin-excel`, `plugin-email`, `plugin-offlinepython`). Browser automation is a host-embedded backend capability (`BrowserTool`), not a plugin. |
+| `OfficialPlugins` | Aggregator for official plugins (`plugin-markdown`, `plugin-excel`, `plugin-email`, `plugin-offlinepython`, `plugin-webkiosk`). Browser automation is a host-embedded backend capability (`BrowserTool`), not a plugin; the Web Kiosk plugin is a display-only kiosk window for unattended dashboards, not automation. |
 | `FengYu` | The headless Spring Boot app; shaded fat JAR, main class `fan.summer.fengyu.HeadlessLauncher`. |
 
 Non-Maven top-level directories: `frontend/` (Vue), `desktop/` (Electron), plus the plugin toolchain
@@ -137,11 +137,12 @@ These cost real release cycles; do not repeat them.
   fails the release job. Run `node --test scripts/release-workflow.test.mjs` after editing the
   builder config. (Example: the auto-updater change added a macOS `zip` target + comments; the test
   regex needed to allow comment lines and assert the new target.)
-- **`scripts/release-workflow.test.mjs` and the `app-release` SKILL.md still mention "five" official
-  plugins / `browser`; there are four** (`markdown`, `excel`, `email`, `offlinepython`). Browser
-  automation is a host-embedded `BrowserTool`, not a plugin. Trust `OfficialPlugins/` and
-  `package-web-release.sh`'s `OFFICIAL_PLUGINS=(markdown excel email offlinepython)` over that
-  stale count when verifying version consistency.
+- **The `app-release` SKILL.md still says "four" official plugins; there are five**
+  (`markdown`, `excel`, `email`, `offlinepython`, `webkiosk`). Browser automation is a
+  host-embedded `BrowserTool`, not a plugin; the Web Kiosk plugin is a display-only kiosk for
+  unattended dashboards, not automation. Trust `OfficialPlugins/` and
+  `package-web-release.sh`'s `OFFICIAL_PLUGINS=(markdown excel email offlinepython webkiosk)`
+  over that stale count when verifying version consistency.
 - **Reissuing an existing prerelease tag (e.g. re-running beta.1) is a force-tag**
   (`git tag -f <tag> HEAD` then `git push origin <tag> --force`). It re-triggers
   `fengyu-release.yml`, which overwrites the GitHub Release's assets. Only do this for prereleases

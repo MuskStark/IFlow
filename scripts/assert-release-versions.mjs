@@ -14,7 +14,7 @@ import { resolve } from 'node:path'
  *
  * Usage: node scripts/assert-release-versions.mjs <version>   (e.g. 4.0.0-beta.4)
  */
-const OFFICIAL_PLUGINS = ['markdown', 'excel', 'email', 'offlinepython']
+const OFFICIAL_PLUGINS = ['markdown', 'excel', 'email', 'offlinepython', 'webkiosk']
 
 export function assertReleaseVersions(version, {
   readJson = defaultReadJson,

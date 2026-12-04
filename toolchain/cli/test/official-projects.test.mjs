@@ -11,11 +11,11 @@ const repo = path.resolve(__dirname, '../../..')
 
 // Every plugin that ships through OfficialPlugins must satisfy the CLI's full
 // project contract: schema v2 manifest, generated-code drift, lockfile/version
-// consistency. All four official plugins completed the code-first migration, so
+// consistency. All five official plugins completed the code-first migration, so
 // this is an unconditional gate on both authoring shapes: every plugin is
 // code-first (manifest.base.json + contract IR) and must pass the same full
 // `checkPlugin` gate a manifest-first project faces.
-const CODE_FIRST = new Set(['markdown', 'excel', 'offlinepython', 'email'])
+const CODE_FIRST = new Set(['markdown', 'excel', 'offlinepython', 'email', 'webkiosk'])
 function assertStructuredFileInputs(manifest, pluginName) {
   for (const [methodName, method] of Object.entries(manifest.rpc?.methods ?? {})) {
     for (const [propertyName, property] of Object.entries(method.inputSchema?.properties ?? {})) {
@@ -33,7 +33,7 @@ function assertStructuredFileInputs(manifest, pluginName) {
   }
 }
 
-for (const name of ['markdown', 'excel', 'email', 'offlinepython']) {
+for (const name of ['markdown', 'excel', 'email', 'offlinepython', 'webkiosk']) {
   test(`official ${name} is a standard CLI project that passes full check`, async () => {
     const root = path.resolve(repo, `OfficialPlugins/plugin-${name}`)
     assert.equal((await detectProject(root)).kind, 'standard')

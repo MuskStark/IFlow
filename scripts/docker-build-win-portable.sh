@@ -34,7 +34,7 @@ echo "[win-portable] 3/6 official plugins (.fyp)"
 ( cd toolchain/cli && corepack yarn install --immutable )
 ( cd toolchain/dev && corepack yarn install --immutable )
 ./mvnw -B -pl toolchain/sdk-java,toolchain/devkit-java -am install -DskipTests
-for plugin in markdown excel email offlinepython; do
+for plugin in markdown excel email offlinepython webkiosk; do
   node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
 done
 

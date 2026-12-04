@@ -7,7 +7,7 @@ description: Cut a main FengYu/Infinia application release (tag vX.Y.Z or vX.Y.Z
 
 Cut a **main application** release. The app version is the Maven `${revision}` property, mirrored in
 `.mvn/maven.config`, `frontend/package.json`, `desktop/electron/package.json` plus its lockfile, and
-each of the four official plugins' `manifest.json` files.
+each of the five official plugins' `manifest.json` files.
 
 This skill does **not** touch the plugin toolchain version (`toolchain/sdk-java/pom.xml` /
 `@infinia/*`). Use the `toolchain-release` skill for that.
@@ -84,7 +84,7 @@ cd desktop/electron && corepack yarn install && corepack yarn npm audit --enviro
 scripts/e2e-smoke.sh
 
 # Portable web distribution self-check (used by the release's web job)
-# Stage the four freshly-built `.fyp` + `.fyp.sha256` pairs in a temporary plugin directory,
+# Stage the five freshly-built `.fyp` + `.fyp.sha256` pairs in a temporary plugin directory,
 # then pass VERSION, the shaded JAR, that directory, and an output directory explicitly.
 scripts/package-web-release.sh VERSION JAR PLUGIN_DIR OUTPUT_DIR
 scripts/test-web-release.sh OUTPUT_DIR/Infinia-VERSION-web.zip

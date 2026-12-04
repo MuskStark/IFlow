@@ -23,7 +23,7 @@ test('toolchain release tests all Worker SDK contracts and builds every official
   assert.match(release, /\.\/mvnw -pl toolchain\/devkit-java -am install/)
   assert.match(release, /PYTHONPATH=toolchain\/sdk-python python -m unittest discover/)
   assert.match(release, /go test \.\/\.\.\.[\s\S]*working-directory: toolchain\/sdk-go/)
-  for (const plugin of ['markdown', 'excel', 'email', 'offlinepython']) {
+  for (const plugin of ['markdown', 'excel', 'email', 'offlinepython', 'webkiosk']) {
     assert.match(
       release,
       new RegExp(`build OfficialPlugins/plugin-${plugin}`),

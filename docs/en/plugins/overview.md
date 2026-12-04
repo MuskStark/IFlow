@@ -24,7 +24,7 @@ The UI runs in a **sandboxed iframe** and talks to the host through a `postMessa
 
 Two sources of plugins:
 
-- **Official** — built by the FengYu team, declared with `"official": true` in the manifest, and seeded into every fresh install by the `OfficialPluginSeeder` (which verifies its SHA-256 sidecar before installing). A remote catalog may distribute an official package only when its Ed25519 signing key is authorized for that namespace. The shipped set includes `fan.summer.markdown`, `fan.summer.excel`, `fan.summer.email`, and `fan.summer.offlinepython`. (Browser automation is now a host-embedded backend capability, not a plugin — see [Browser Capability](/en/plugins/official-browser).)
+- **Official** — built by the FengYu team, declared with `"official": true` in the manifest, and seeded into every fresh install by the `OfficialPluginSeeder` (which verifies its SHA-256 sidecar before installing). A remote catalog may distribute an official package only when its Ed25519 signing key is authorized for that namespace. The shipped set includes `fan.summer.markdown`, `fan.summer.excel`, `fan.summer.email`, `fan.summer.offlinepython`, and `fan.summer.webkiosk`. (Browser automation is a host-embedded backend capability, not a plugin — see [Browser Capability](/en/plugins/official-browser). The Web Kiosk plugin, despite its browser window, is a display-only kiosk for unattended dashboards, not automation.)
 - **Third-party** — any `.fyp` archive installed by the user through the marketplace or an upload. Their `source` is `THIRD_PARTY`.
 
 The descriptor exposes this as the `source` field — `OFFICIAL` or `THIRD_PARTY` — on every `InstalledPluginDescriptor` returned by `GET /api/plugin-runtime`.
@@ -34,7 +34,7 @@ The descriptor exposes this as the `source` field — `OFFICIAL` or `THIRD_PARTY
 > publisher key, namespace authorization, SHA-256 digest, and revocation status all pass. An unsigned
 > upload that claims either is **rejected** — it cannot impersonate an official plugin.
 
-> Each official plugin is documented in depth: [Markdown](/en/plugins/official-markdown), [Excel](/en/plugins/official-excel), [Email Center](/en/plugins/email-center), [Offline Python](/en/plugins/official-offlinepython). The built-in [Browser Capability](/en/plugins/official-browser) is documented separately — it is not a plugin.
+> Each official plugin is documented in depth: [Markdown](/en/plugins/official-markdown), [Excel](/en/plugins/official-excel), [Email Center](/en/plugins/email-center), [Offline Python](/en/plugins/official-offlinepython), [Web Kiosk](/en/plugins/official-webkiosk). The built-in [Browser Capability](/en/plugins/official-browser) is documented separately — it is not a plugin.
 
 ## Lifecycle
 

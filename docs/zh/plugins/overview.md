@@ -24,7 +24,7 @@ UI 运行在**沙箱化的 iframe** 中，通过 `@infinia/plugin-sdk` 提供的
 
 插件有两个来源：
 
-- **官方插件**——由 FengYu 团队构建，清单中声明 `"official": true`，由 `OfficialPluginSeeder`（在安装前校验 SHA-256 sidecar）预置进每一次全新安装。远程目录只有在 Ed25519 签名密钥获授权使用对应命名空间时，才能分发官方包。随产品发布的官方插件集合包括 `fan.summer.markdown`、`fan.summer.excel`、`fan.summer.email` 和 `fan.summer.offlinepython`。（浏览器自动化现在是宿主内嵌的后端能力，不再是插件——参见[浏览器能力](/zh/plugins/official-browser)。）
+- **官方插件**——由 FengYu 团队构建，清单中声明 `"official": true`，由 `OfficialPluginSeeder`（在安装前校验 SHA-256 sidecar）预置进每一次全新安装。远程目录只有在 Ed25519 签名密钥获授权使用对应命名空间时，才能分发官方包。随产品发布的官方插件集合包括 `fan.summer.markdown`、`fan.summer.excel`、`fan.summer.email`、`fan.summer.offlinepython` 和 `fan.summer.webkiosk`。（浏览器自动化是宿主内嵌的后端能力，不是插件——参见[浏览器能力](/zh/plugins/official-browser)。网页大屏浏览器插件虽然开的是浏览器窗口，但它只是面向无人值守大屏的纯展示 kiosk，不是自动化。）
 - **第三方插件**——任何用户通过插件市场或上传安装的 `.fyp` 归档。其 `source` 为 `THIRD_PARTY`。
 
 描述符将这一点以 `source` 字段——`OFFICIAL` 或 `THIRD_PARTY`——暴露出来，该字段出现在 `GET /api/plugin-runtime` 返回的每一个 `InstalledPluginDescriptor` 上。
@@ -33,7 +33,7 @@ UI 运行在**沙箱化的 iframe** 中，通过 `@infinia/plugin-sdk` 提供的
 > 内置 seeder，或 Ed25519 签名、发布者密钥、命名空间授权、SHA-256 摘要和吊销状态全部通过的
 > 目录包。声称其中任一项的未签名上传会被**拒绝**，无法冒充官方插件。
 
-> 每个官方插件都有详细文档：[Markdown](/zh/plugins/official-markdown)、[Excel](/zh/plugins/official-excel)、[邮件中心](/zh/plugins/email-center)、[Offline Python](/zh/plugins/official-offlinepython)。内置的[浏览器能力](/zh/plugins/official-browser)单独成篇——它不是插件。
+> 每个官方插件都有详细文档：[Markdown](/zh/plugins/official-markdown)、[Excel](/zh/plugins/official-excel)、[邮件中心](/zh/plugins/email-center)、[Offline Python](/zh/plugins/official-offlinepython)、[网页大屏浏览器](/zh/plugins/official-webkiosk)。内置的[浏览器能力](/zh/plugins/official-browser)单独成篇——它不是插件。
 
 ## 生命周期
 

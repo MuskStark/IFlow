@@ -1,0 +1,109 @@
+package fan.summer.fengyu.plugin.webkiosk;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SettingsStoreTest {
+
+    @TempDir
+    Path tmp;
+
+    @Test
+    void roundTripKeepsEveryFieldIncludingTheLogin() throws IOException {
+        SettingsStore store = new SettingsStore(tmp.resolve("settings.json"));
+        KioskSettings saved = KioskSettings.defaults()
+                .apply(new fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput(
+                        "https://dash.example.com/screen", "/usr/bin/google-chrome", 2048, 300_000, 120, 20, 90, false,
+                        true, "alice", "pw", false, "#u", "#p", "#s", "/login", "--window-position=0,0"));
+
+        store.save(saved);
+        KioskSettings loaded = store.load();
+
+        assertEquals(saved, loaded);
+        assertTrue(loaded.autoLogin().hasPassword());
+    }
+
+    @Test
+    void missingOrCorruptFileYieldsDefaults() throws IOException {
+        assertEquals(KioskSettings.defaults(), new SettingsStore(tmp.resolve("nope.json")).load());
+
+        Path corrupt = tmp.resolve("settings.json");
+        Files.writeString(corrupt, "{ not json");
+        assertEquals(KioskSettings.defaults(), new SettingsStore(corrupt).load());
+    }
+
+    @Test
+    void zeroedFieldsFromAnOlderFileFallBackToDefaults() throws IOException {
+        Path file = tmp.resolve("settings.json");
+        Files.writeString(file, "{\"url\":\"https://a.example/\",\"heapLimitMb\":0,\"nodeLimit\":0,"
+                + "\"checkIntervalSeconds\":0,\"autoRelaunch\":true,\"autoLogin\":null,\"maxSessionMinutes\":0}");
+
+        KioskSettings loaded = new SettingsStore(file).load();
+
+        assertEquals("https://a.example/", loaded.url());
+        assertEquals(KioskSettings.defaults().heapLimitMb(), loaded.heapLimitMb());
+        assertEquals(KioskSettings.defaults().checkIntervalSeconds(), loaded.checkIntervalSeconds());
+        assertFalse(loaded.autoLogin().enabled());
+    }
+
+    @Test
+    void settingsFileIsOwnerOnlyWherePosixApplies() throws IOException {
+        Path file = tmp.resolve("settings.json");
+        new SettingsStore(file).save(KioskSettings.defaults());
+
+        try {
+            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(file);
+            assertEquals(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE), perms);
+        } catch (UnsupportedOperationException windows) {
+            // the user-profile ACL is the boundary there
+        }
+    }
+
+    @Test
+    void saveReplacesAnExistingFileAndLeavesNoTempBehind() throws IOException {
+        Path file = tmp.resolve("settings.json");
+        SettingsStore store = new SettingsStore(file);
+        store.save(KioskSettings.defaults());
+        KioskSettings changed = new KioskSettings("https://other.example/screen", "", 2048, 300_000,
+                120, 20, 90, false, KioskSettings.LoginSettings.DISABLED, "");
+
+        store.save(changed);
+
+        assertEquals(changed, store.load());
+        assertFalse(Files.exists(file.resolveSibling(file.getFileName() + ".tmp")),
+                "the temp file must not survive the save");
+    }
+
+    @Test
+    void atomicMoveFailureFallsBackToAPlainReplace() throws IOException {
+        Path file = tmp.resolve("settings.json");
+        Files.writeString(file, "{\"url\":\"https://stale.example/\"}");
+        // Force the atomic variant to be unsupported, the way an exotic filesystem would.
+        SettingsStore store = new SettingsStore(file) {
+            @Override
+            void moveOverTarget(Path temp, boolean atomic) throws IOException {
+                if (atomic) {
+                    throw new AtomicMoveNotSupportedException(temp.toString(), file.toString(), "test");
+                }
+                super.moveOverTarget(temp, false);
+            }
+        };
+
+        store.save(KioskSettings.defaults());
+
+        assertEquals(KioskSettings.defaults(), store.load());
+        assertFalse(Files.exists(file.resolveSibling(file.getFileName() + ".tmp")),
+                "the fallback move must still consume the temp file");
+    }
+}

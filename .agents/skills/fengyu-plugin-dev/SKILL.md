@@ -23,8 +23,8 @@ Do not design from this skill alone. Inspect the files relevant to the requested
 - Host install/runtime enforcement: `FengYu/src/main/java/fan/summer/fengyu/plugin/`.
 - Focused docs: `docs/en/plugins/` and `docs/zh/plugins/`; keep the two languages structurally
   aligned when documentation is in scope.
-- A current official reference under `OfficialPlugins/`. There are four: `markdown`, `excel`,
-  `email`, and `offlinepython`. Browser automation is a host capability, not a plugin.
+- A current official reference under `OfficialPlugins/`. There are five: `markdown`, `excel`,
+  `email`, `offlinepython`, and `webkiosk`. Browser automation is a host capability, not a plugin.
 
 When prose and source disagree, follow the repository. Read versions from their source files; the
 application and plugin toolchain have independent version lines.
@@ -44,7 +44,7 @@ the ambiguity. Migration deliberately leaves the old `manifest.json` untouched. 
 output, then delete the old file only after the user has authorized the migration and the new
 sources are verified.
 
-All four official plugins are code-first Java Worker projects. Edit them in place; never
+All five official plugins are code-first Java Worker projects. Edit them in place; never
 re-scaffold them.
 
 ## Scaffold third-party plugins

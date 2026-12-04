@@ -217,7 +217,7 @@ test('keeps official plugin checksum sidecars through staging and shared artifac
 test('keeps official plugin checksum sidecars in Web and desktop assembly', () => {
   assert.match(webJob, /cp inputs\/\*\.fyp inputs\/\*\.fyp\.sha256 out\/plugins\//)
   assert.match(desktopJob, /cp inputs\/\*\.fyp inputs\/\*\.fyp\.sha256 desktop\/electron\/resources\/binaries\/plugins\//)
-  assert.match(packageWebRelease, /OFFICIAL_PLUGINS=\(markdown excel email offlinepython\)/)
+  assert.match(packageWebRelease, /OFFICIAL_PLUGINS=\(markdown excel email offlinepython webkiosk\)/)
   assert.match(packageWebRelease, /sha256sum -c/)
   assert.match(packageWebRelease, /shasum -a 256 -c/)
   assert.match(packageWebRelease, /cp "\$\{archives\[0\]\}" "\$\{archives\[0\]\}\.sha256" "\$DEST\/plugins\/"/)

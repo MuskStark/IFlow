@@ -24,6 +24,7 @@ function fixtures(overrides = {}) {
     'OfficialPlugins/plugin-excel/manifest.base.json': { version: VERSION },
     'OfficialPlugins/plugin-email/manifest.base.json': { version: VERSION },
     'OfficialPlugins/plugin-offlinepython/manifest.base.json': { version: VERSION },
+    'OfficialPlugins/plugin-webkiosk/manifest.base.json': { version: VERSION },
   }
   for (const [key, value] of Object.entries(overrides)) files[key] = value
   return readJsonFixture(files)
@@ -32,7 +33,7 @@ function fixtures(overrides = {}) {
 test('all mirrors matching the release version passes', () => {
   const mirrors = assertReleaseVersions(VERSION,
     { readJson: fixtures(), pomText: POM, mavenConfigText: MAVEN_CONFIG })
-  assert.equal(mirrors.length, 8)
+  assert.equal(mirrors.length, 9)
 })
 
 test('a lagging desktop mirror fails with its location', () => {
@@ -88,5 +89,5 @@ test('the repository itself passes against the current mirrors', () => {
   const current = /<revision>([^<]+)<\/revision>/.exec(pom)?.[1]
   assert.ok(current, 'pom.xml must declare <revision>')
   const mirrors = assertReleaseVersions(current)
-  assert.equal(mirrors.length, 8)
+  assert.equal(mirrors.length, 9)
 })

@@ -145,7 +145,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        plugin: [markdown, excel, email, offlinepython]
+        plugin: [markdown, excel, email, offlinepython, webkiosk]
     steps:
       - uses: actions/checkout@v4
       # Before setup-node (yarn-1 cache probe — see the build job above).

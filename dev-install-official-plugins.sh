@@ -22,7 +22,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKIP_TESTS=0
-OFFICIAL_PLUGINS=(markdown excel email offlinepython)
+OFFICIAL_PLUGINS=(markdown excel email offlinepython webkiosk)
 PACKAGE_DIR="$ROOT/OfficialPlugins/target/packages"
 CLI="$ROOT/toolchain/cli/bin/fengyu.mjs"
 

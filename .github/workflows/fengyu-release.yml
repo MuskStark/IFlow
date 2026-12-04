@@ -196,7 +196,7 @@ jobs:
 
       - name: Build official plugins (.fyp via toolchain/cli)
         run: |
-          for plugin in markdown excel email offlinepython; do
+          for plugin in markdown excel email offlinepython webkiosk; do
             node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
           done
 
@@ -220,7 +220,7 @@ jobs:
             || { echo "static/index.html missing from JAR"; exit 1; }
 
       # End-to-end smoke: boot the freshly built JAR, exercise token auth, plugin invoke, FileRef
-      # resolution, and the markdown/excel/email/offlinepython plugin RPC surface. The
+      # resolution, and the markdown/excel/email/offlinepython/webkiosk plugin RPC surface. The
       # bubblewrap sandbox enabled above is required (PluginProcessManager fails closed without it),
       # and the JAR + official .fyp packages built earlier in this job are already on disk.
       - name: Run host-level e2e smoke (boots JAR + probes every endpoint)

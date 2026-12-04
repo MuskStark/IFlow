@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 2,
+  "id": "fan.summer.webkiosk",
+  "name": "Web Kiosk",
+  "description": "Show a web system in a locked fullscreen window that keeps you signed in and reloads leaking dashboard pages before they run out of memory",
+  "version": "4.0.5",
+  "engines": {
+    "fengyu": ">=4.0.0-rc.2 <5.0.0"
+  },
+  "author": "FengYu",
+  "icon": "monitor",
+  "category": "network",
+  "ui": {
+    "entry": "ui/index.html"
+  },
+  "backend": {
+    "runtime": "java",
+    "protocolVersion": 1,
+    "callTimeoutSeconds": 60
+  },
+  "permissions": ["network"],
+  "homepage": "https://github.com/MuskStark/FengYu4.0",
+  "official": true
+}

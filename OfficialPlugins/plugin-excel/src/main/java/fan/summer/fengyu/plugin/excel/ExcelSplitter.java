@@ -1,13 +1,15 @@
 package fan.summer.fengyu.plugin.excel;
 
 import fan.summer.fengyu.sdk.PluginMessages;
-import org.apache.fesod.sheet.ExcelReader;
-import org.apache.fesod.sheet.FesodSheet;
-import org.apache.fesod.sheet.read.metadata.ReadSheet;
-import org.apache.poi.ss.usermodel.WorkbookFactory;
-import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.ConditionalFormatting;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.DataValidation;
 import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +18,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -221,103 +224,72 @@ public class ExcelSplitter {
     }
 
     /**
-     * Source column → output column for the FesodSheet-written files: {@code buildRows} lays
-     * cells out densely in {@code headerMap}'s sorted key order, so a validation living on
-     * source column {@code k} lands on the position of {@code k} within that ordering. Columns
-     * absent from the header map produce no output column, and validations referencing them
-     * are dropped by the copy helper.
+     * Opens a read-only POI view of the source file. Every mode now produces its outputs by
+     * copying rows out of such a view (one open per split), so per-cell styles, merged
+     * regions, freeze panes, dropdowns and conditional formatting survive the split. The
+     * view itself is never mutated: writers only read from it and write into their own
+     * per-output workbooks.
      */
-    private static Map<Integer, Integer> columnRemap(Map<Integer, String> headerMap) {
-        List<Integer> sortedKeys = new ArrayList<>(new TreeMap<>(headerMap).keySet());
-        Map<Integer, Integer> map = new HashMap<>();
-        for (int i = 0; i < sortedKeys.size(); i++) {
-            map.put(sortedKeys.get(i), i);
-        }
-        return map;
+    private Workbook openSourceReadOnly() throws IOException {
+        return WorkbookFactory.create(config.sourceFile.toFile(), null, true);
     }
 
     /**
-     * Opens a read-only POI view of the source file when any of {@code sheetNames} carries
-     * data validations; returns {@code null} when none do (the caller then skips all dropdown
-     * post-processing and never pays the DOM load). Probe failures degrade to {@code null} —
-     * a split must not die because dropdown copying could not be prepared.
+     * Writes one split output: a fresh XSSF workbook holding a format-preserving copy of the
+     * selected source rows, flushed to disk once. The {@code dataRows}/{@code validations}/
+     * {@code conditionalFormattings} contracts are documented on
+     * {@link ExcelUtil#copySplitSheet}. I/O failures surface as {@link UncheckedIOException}
+     * so the BY_COLUMN parallel writers (which cannot throw checked exceptions) can use this
+     * unchanged; the surrounding split catches any exception and cleans up planned outputs.
      */
-    private Workbook openSourceIfValidated(List<String> sheetNames) {
-        Workbook wb = null;
-        try {
-            wb = WorkbookFactory.create(config.sourceFile.toFile(), null, true);
-            boolean any = false;
-            for (String name : sheetNames) {
-                Sheet s = wb.getSheet(name);
-                if (s != null && !s.getDataValidations().isEmpty()) {
-                    any = true;
-                    break;
-                }
+    private static void writeSplitOutput(Sheet srcSheet, String sheetName, Path out,
+                                         int headerEndRow, Collection<Integer> dataRows,
+                                         List<? extends DataValidation> validations,
+                                         List<ConditionalFormatting> conditionalFormattings) {
+        try (XSSFWorkbook tgtWb = new XSSFWorkbook()) {
+            ExcelUtil.copySplitSheet(srcSheet, tgtWb, sheetName, headerEndRow, dataRows,
+                    validations, conditionalFormattings);
+            try (FileOutputStream fos = new FileOutputStream(out.toFile())) {
+                tgtWb.write(fos);
             }
-            if (!any) {
-                wb.close();
-                wb = null;
-            }
-        } catch (Exception probeFailure) {
-            logger.warn("could not inspect the source for data validations; dropdowns will not be copied: {}",
-                    probeFailure.toString());
-            if (wb != null) {
-                try { wb.close(); } catch (IOException ignored) { }
-                wb = null;
-            }
-        }
-        return wb;
-    }
-
-    /** Quiet closer for the optional POI source view. */
-    private static void closeQuietly(Workbook wb) {
-        if (wb != null) {
-            try { wb.close(); } catch (IOException ignored) { }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
     /**
-     * Post-processing pass for the FesodSheet streaming writes: those writers rebuild the
-     * sheet from scratch and never carry data validations (dropdowns), so the freshly written
-     * file is reopened with POI and the source sheet's validations are copied onto it, columns
-     * remapped through {@code columnMap}. The file is rewritten only when something was added.
-     * A failure here degrades to a warning — a dropdown-copying problem must not kill (or
-     * trigger cleanup of) an otherwise successful split.
+     * Same data-row cap the Fesod listener enforced ({@link NoModelDataListener#MAX_ROWS}),
+     * now applied to the POI row count so huge sheets still fail loudly with the localized
+     * limit error instead of exhausting memory on the read-only source view.
      */
-    private void applyValidations(Workbook srcWb, String sheetName, Path out, Map<Integer, Integer> columnMap) {
-        Sheet srcSheet = srcWb.getSheet(sheetName);
-        if (srcSheet == null || srcSheet.getDataValidations().isEmpty()) {
-            return;
+    private void checkRowLimit(Sheet sheet, int headerRows) {
+        int dataRows = sheet.getLastRowNum() + 1 - headerRows;
+        if (dataRows > NoModelDataListener.MAX_ROWS) {
+            throw new IllegalStateException(msgs.format("ex.err.rowLimitExceeded", NoModelDataListener.MAX_ROWS));
         }
-        Workbook outWb = null;
-        try {
-            outWb = WorkbookFactory.create(out.toFile());
-            Sheet outSheet = outWb.getSheet(sheetName);
-            if (outSheet == null) {
-                outSheet = outWb.getSheetAt(0);
-            }
-            int added = ExcelUtil.copyDataValidations(srcSheet, outSheet, columnMap);
-            if (added > 0) {
-                // POI serializes an edited workbook by copying unchanged parts from the zip it
-                // was opened from — writing back into the same file truncates that source and
-                // produces a zero-byte archive. Save to a sibling temp file and swap atomically.
-                Path tmp = out.resolveSibling(out.getFileName() + ".dvtmp");
-                try (FileOutputStream fos = new FileOutputStream(tmp.toFile())) {
-                    outWb.write(fos);
-                }
-                Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (Exception copyFailure) {
-            logger.warn("could not copy data validations into {}: {}", out.getFileName(), copyFailure.toString());
-        } finally {
-            // Changes were persisted via the explicit temp-file write above; close() would save
-            // the package again (over the live file), so discard it via revert().
-            if (outWb instanceof org.apache.poi.xssf.usermodel.XSSFWorkbook xssf) {
-                xssf.getPackage().revert();
-            } else if (outWb != null) {
-                try { outWb.close(); } catch (IOException ignored) { }
-            }
+    }
+
+    /**
+     * The grouping key of one POI cell, mirroring what the previous Fesod read delivered:
+     * no-model rows carry each cell's Excel-display string (numbers and dates rendered through
+     * their data format), so the normalized keys — and therefore the output file names — stay
+     * the same shape as before the switch to POI. Booleans keep their lowercase form; blank or
+     * missing cells map to {@code null}, which {@link ExcelUtil#normalizeOrInvalid} turns into
+     * "INVALID", exactly like the previous map-lookup miss. Main-thread only (planning);
+     * {@link DataFormatter} is not shared across the parallel writers.
+     */
+    private static final DataFormatter CELL_FORMATTER = new DataFormatter();
+
+    private static String splitKeyValue(Cell cell) {
+        if (cell == null) {
+            return null;
         }
+        return switch (cell.getCellType()) {
+            case STRING -> cell.getStringCellValue();
+            case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
+            case NUMERIC, FORMULA, ERROR -> CELL_FORMATTER.formatCellValue(cell);
+            default -> null; // BLANK: grouping key "INVALID", matching the previous read
+        };
     }
 
     private SplitResult splitBySheet() throws Exception {
@@ -329,50 +301,40 @@ public class ExcelSplitter {
 
         List<Path> outputs = new ArrayList<>();
         OutputPlan plan = new OutputPlan();
-        NoModelDataListener listener = new NoModelDataListener();
-        // Dropdowns survive the split. The FesodSheet streaming writer rebuilds each sheet from
-        // scratch and drops data validations, so every output is post-processed with POI — but
-        // the POI source view is only loaded when the source actually carries validations
-        // (whole-workbook DOM load is expensive on large files).
-        Workbook srcWb = openSourceIfValidated(sheets);
-
-        try (ExcelReader reader = FesodSheet.read(config.sourceFile.toFile()).build()) {
+        // One read-only source view for the whole split; every output is a verbatim POI copy
+        // (styles, merges, freeze panes, dropdowns, conditional formatting ride along), so
+        // there is no post-processing pass at all.
+        try (Workbook srcWb = openSourceReadOnly()) {
             for (int i = 0; i < sheets.size(); i++) {
                 String sheetName = sheets.get(i);
                 checkCancelled();
                 Map<Integer, String> headerMap = config.analysisResult.get(sheetName);
                 if (headerMap == null) {
                     // Stale selection (e.g. the sheet list outlived a re-analyze): fail with a
-                    // clear localized error instead of an NPE from TreeMap(null) in buildHeaders.
+                    // clear localized error instead of producing an output with wrong content.
+                    throw new RuntimeException(msgs.format("ex.err.unknownSheet", sheetName));
+                }
+                Sheet srcSheet = srcWb.getSheet(sheetName);
+                if (srcSheet == null) {
                     throw new RuntimeException(msgs.format("ex.err.unknownSheet", sheetName));
                 }
                 onProgress((double) i / sheets.size(), msgs.format("ex.progress.processingSheet", sheetName));
-
-                ReadSheet readSheet = FesodSheet.readSheet(sheetName)
-                        .registerReadListener(listener).build();
-                reader.read(readSheet);
-
-                List<Map<Integer, Object>> rows = listener.getCachedDataList();
+                checkRowLimit(srcSheet, 1); // the analyzed header row is row 0
 
                 Path out = resolveOutput(outputFileName(sheetName));
                 plan.add(out);
-                FesodSheet.write(out.toFile())
-                        .sheet(sheetName)
-                        .head(buildHeaders(headerMap))
-                        .doWrite(buildRows(headerMap, rows));
-                if (srcWb != null) {
-                    applyValidations(srcWb, sheetName, out, columnRemap(headerMap));
-                }
+                // Whole sheet: header row 0, then every non-empty row packed contiguously
+                // from row 1 — the compact layout the previous Fesod writer produced.
+                writeSplitOutput(srcSheet, sheetName, out, 0, null,
+                        ExcelUtil.extractValidations(srcSheet),
+                        ExcelUtil.extractConditionalFormattings(srcSheet));
 
                 outputs.add(out);
-                listener.clear();
             }
         } catch (Exception e) {
             // A failed/cancelled run must not leave partial outputs that look complete.
             plan.deleteCreated();
             throw e;
-        } finally {
-            closeQuietly(srcWb);
         }
 
         onProgress(1.0, msgs.format("ex.progress.done"));
@@ -384,87 +346,104 @@ public class ExcelSplitter {
         String sheetName = config.splitSheet;
         int colIdx = config.splitColumnIndex;
         Map<Integer, String> headerMap = config.analysisResult.get(sheetName);
+        if (headerMap == null) {
+            // Stale selection (e.g. the sheet name outlived a re-analyze): fail with a clear
+            // localized error instead of silently producing an empty output.
+            throw new RuntimeException(msgs.format("ex.err.unknownSheet", sheetName));
+        }
 
         logger.info("Split by column | file={}, sheet={}, colIdx={}", config.sourceFile.getFileName(), sheetName, colIdx);
 
-        NoModelDataListener listener = new NoModelDataListener();
-        try (ExcelReader reader = FesodSheet.read(config.sourceFile.toFile()).build()) {
-            ReadSheet readSheet = FesodSheet.readSheet(sheetName)
-                    .registerReadListener(listener).build();
-            reader.read(readSheet);
-        }
-
-        Map<Object, List<Map<Integer, Object>>> groups = new LinkedHashMap<>(
-                listener.getCachedDataList().stream()
-                        .collect(Collectors.groupingBy(row ->
-                                ExcelUtil.normalizeOrInvalid(row.getOrDefault(colIdx, null)))));
-        listener.clear();
-
-        // Plan every output path BEFORE any write: on failure the cleanup must also remove
-        // files abandoned mid-write by an interrupted sibling writer (which never reach
-        // `outputs`), while never touching files that pre-date this split.
-        Map<Object, Path> plannedByKey = new LinkedHashMap<>();
-        OutputPlan plan = new OutputPlan();
-        for (Object key : groups.keySet()) {
-            String suffix = FileNameUtil.getFileName(config.sourceFile.getFileName().toString())
-                    + "_" + FileNameUtil.sanitizeSegment(key.toString());
-            Path out = resolveOutput(outputFileName(suffix));
-            plannedByKey.put(key, out);
-            plan.add(out);
-        }
-
-        int total = groups.size();
-        AtomicInteger current = new AtomicInteger(0);
-        List<Path> outputs = Collections.synchronizedList(new ArrayList<>());
-        // Same dropdown contract as splitBySheet: load the POI source view only when the split
-        // sheet actually carries validations. The view is read-only and shared by the parallel
-        // writers; each post-processor touches only its own output file.
-        Workbook srcWb = openSourceIfValidated(List.of(sheetName));
-
-        int threads = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
-        ForkJoinPool pool = new ForkJoinPool(threads);
-        checkCancelled();
-        try {
-            pool.submit(() ->
-                groups.entrySet().parallelStream().forEach(e -> {
-                    // Cooperative checkpoint inside the write loop so a cancel is honoured
-                    // per group, not only once for the whole parallel phase.
-                    checkCancelledUnchecked();
-                    Object key = e.getKey();
-                    Path out = plannedByKey.get(key);
-                    FesodSheet.write(out.toFile())
-                            .sheet(sheetName)
-                            .head(buildHeaders(headerMap))
-                            .doWrite(buildRows(headerMap, e.getValue()));
-                    if (srcWb != null) {
-                        applyValidations(srcWb, sheetName, out, columnRemap(headerMap));
-                    }
-                    outputs.add(out);
-                    int n = current.incrementAndGet();
-                    onProgress((double) n / total, msgs.format("ex.progress.writing", key));
-                })
-            ).get();
-        } catch (Exception e) {
-            // A failed/cancelled run must not leave completed partial outputs: stop sibling
-            // writers still in flight (an interrupted writer abandons a partial file that
-            // never reaches `outputs`), wait for the pool to quiesce, then remove every
-            // planned output this split created (best-effort).
-            pool.shutdownNow();
-            try {
-                pool.awaitTermination(5, TimeUnit.SECONDS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
+        try (Workbook srcWb = openSourceReadOnly()) {
+            Sheet srcSheet = srcWb.getSheet(sheetName);
+            if (srcSheet == null) {
+                throw new RuntimeException(msgs.format("ex.err.unknownSheet", sheetName));
             }
-            plan.deleteCreated();
-            throw e;
-        } finally {
-            pool.shutdown();
-            closeQuietly(srcWb);
-        }
+            checkRowLimit(srcSheet, 1); // the analyzed header row is row 0
 
-        onProgress(1.0, msgs.format("ex.progress.done"));
-        logger.info("Split by column completed | groups={}", total);
-        return new SplitResult(outputs.size(), outputs);
+            // Group source row indexes by the split column's normalized display value. Each
+            // group's rows are then written contiguously right after the header region — the
+            // compact layout the previous Fesod writer produced — and every row-position-
+            // dependent artefact (merges, formulas, validations, conditional formatting,
+            // autofilter, comment anchors) is translated onto that layout by copySplitSheet.
+            Map<Object, List<Integer>> groups = new LinkedHashMap<>();
+            for (int r = 1; r <= srcSheet.getLastRowNum(); r++) {
+                Row row = srcSheet.getRow(r);
+                if (row == null || !ExcelUtil.rowHasData(row)) {
+                    continue; // the Fesod read never delivered fully empty rows either
+                }
+                groups.computeIfAbsent(ExcelUtil.normalizeOrInvalid(splitKeyValue(row.getCell(colIdx))),
+                        k -> new ArrayList<>()).add(r);
+            }
+
+            // Plan every output path BEFORE any write: on failure the cleanup must also remove
+            // files abandoned mid-write by an interrupted sibling writer (which never reach
+            // `outputs`), while never touching files that pre-date this split.
+            Map<Object, Path> plannedByKey = new LinkedHashMap<>();
+            OutputPlan plan = new OutputPlan();
+            for (Object key : groups.keySet()) {
+                String suffix = FileNameUtil.getFileName(config.sourceFile.getFileName().toString())
+                        + "_" + FileNameUtil.sanitizeSegment(key.toString());
+                Path out = resolveOutput(outputFileName(suffix));
+                plannedByKey.put(key, out);
+                plan.add(out);
+            }
+
+            int total = groups.size();
+            AtomicInteger current = new AtomicInteger(0);
+            List<Path> outputs = Collections.synchronizedList(new ArrayList<>());
+            // Per-sheet artefacts are snapshot HERE, on the planning thread, before the parallel
+            // writers start: the writers then only read those snapshots and the shared
+            // read-only source view, while every mutable structure (workbook, styles table,
+            // style cache) is owned by exactly one writer.
+            List<? extends DataValidation> validations = ExcelUtil.extractValidations(srcSheet);
+            List<ConditionalFormatting> conditionalFormattings =
+                    ExcelUtil.extractConditionalFormattings(srcSheet);
+
+            // HSSF (.xls) sources keep lazily-built shared state on read (HSSFWorkbook.fonts,
+            // the record-stream position InternalWorkbook.getExFormatAt walks) and corrupt
+            // under concurrent reads — their writers run one at a time. Correctness beats speed.
+            int threads = srcWb instanceof org.apache.poi.hssf.usermodel.HSSFWorkbook
+                    ? 1
+                    : Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() - 1));
+            ForkJoinPool pool = new ForkJoinPool(threads);
+            checkCancelled();
+            try {
+                pool.submit(() ->
+                    groups.entrySet().parallelStream().forEach(e -> {
+                        // Cooperative checkpoint inside the write loop so a cancel is honoured
+                        // per group, not only once for the whole parallel phase.
+                        checkCancelledUnchecked();
+                        Object key = e.getKey();
+                        Path out = plannedByKey.get(key);
+                        writeSplitOutput(srcSheet, sheetName, out, 0, e.getValue(),
+                                validations, conditionalFormattings);
+                        outputs.add(out);
+                        int n = current.incrementAndGet();
+                        onProgress((double) n / total, msgs.format("ex.progress.writing", key));
+                    })
+                ).get();
+            } catch (Exception e) {
+                // A failed/cancelled run must not leave completed partial outputs: stop sibling
+                // writers still in flight (an interrupted writer abandons a partial file that
+                // never reaches `outputs`), wait for the pool to quiesce, then remove every
+                // planned output this split created (best-effort).
+                pool.shutdownNow();
+                try {
+                    pool.awaitTermination(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                plan.deleteCreated();
+                throw e;
+            } finally {
+                pool.shutdown();
+            }
+
+            onProgress(1.0, msgs.format("ex.progress.done"));
+            logger.info("Split by column completed | groups={}", total);
+            return new SplitResult(outputs.size(), outputs);
+        }
     }
 
     private SplitResult complexSplit() throws Exception {
@@ -483,35 +462,39 @@ public class ExcelSplitter {
             }
         }
 
-        // === Phase 1: Single-pass read per normal config, build output plan ===
-        record WriteTask(ComplexSplitEntry cfg, List<Map<Integer, Object>> rows) {}
+        // === Phase 1: group source row indexes per normal config, build output plan ===
+        record WriteTask(ComplexSplitEntry cfg, List<Integer> rows) {}
         Map<String, List<WriteTask>> plan = new LinkedHashMap<>();
 
-        for (int i = 0; i < normalConfigs.size(); i++) {
-            ComplexSplitEntry cfg = normalConfigs.get(i);
-            checkCancelled();
-            onProgress(0.05 + 0.3 * i / Math.max(1, normalConfigs.size()),
-                    msgs.format("ex.progress.reading", cfg.sheetName()));
+        try (Workbook groupingWb = openSourceReadOnly()) {
+            for (int i = 0; i < normalConfigs.size(); i++) {
+                ComplexSplitEntry cfg = normalConfigs.get(i);
+                checkCancelled();
+                onProgress(0.05 + 0.3 * i / Math.max(1, normalConfigs.size()),
+                        msgs.format("ex.progress.reading", cfg.sheetName()));
 
-            NoModelDataListener listener = new NoModelDataListener();
-            try (ExcelReader reader = FesodSheet.read(config.sourceFile.toFile()).build()) {
-                ReadSheet sheet = FesodSheet.readSheet(cfg.sheetName())
-                        .headRowNumber(cfg.headerIndex())
-                        .registerReadListener(listener).build();
-                reader.read(sheet);
+                Sheet srcSheet = groupingWb.getSheet(cfg.sheetName());
+                if (srcSheet == null) continue; // matches Phase 2's null-sheet skip
+                checkRowLimit(srcSheet, cfg.headerIndex());
+
+                int headerEndRow = cfg.headerIndex() - 1; // 0-based, inclusive
+                int colKey = cfg.columnIndex() - 1;       // 1-based config → 0-based column
+                Map<String, List<Integer>> groups = new LinkedHashMap<>();
+                for (int r = headerEndRow + 1; r <= srcSheet.getLastRowNum(); r++) {
+                    Row row = srcSheet.getRow(r);
+                if (row == null || !ExcelUtil.rowHasData(row)) {
+                    continue; // the Fesod read never delivered fully empty rows either
+                }
+                groups.computeIfAbsent(ExcelUtil.normalizeOrInvalid(splitKeyValue(row.getCell(colKey))),
+                        k -> new ArrayList<>()).add(r);
+                }
+                groups.forEach((key, rows) -> {
+                    String baseName = FileNameUtil.getFileName(config.sourceFile.getFileName().toString())
+                            + "_" + FileNameUtil.sanitizeSegment(key) + ".xlsx";
+                    plan.computeIfAbsent(baseName, k -> new ArrayList<>())
+                            .add(new WriteTask(cfg, rows));
+                });
             }
-
-            int colKey = cfg.columnIndex() - 1;
-            listener.getCachedDataList().stream()
-                    .collect(Collectors.groupingBy(row ->
-                            ExcelUtil.normalizeOrInvalid(row.getOrDefault(colKey, null))))
-                    .forEach((key, rows) -> {
-                        String baseName = FileNameUtil.getFileName(config.sourceFile.getFileName().toString())
-                                + "_" + FileNameUtil.sanitizeSegment(key) + ".xlsx";
-                        plan.computeIfAbsent(baseName, k -> new ArrayList<>())
-                                .add(new WriteTask(cfg, rows));
-                    });
-            listener.clear();
         }
 
         // === Phase 2 & 3: source opened ONCE for both write + copyAll ===
@@ -538,15 +521,19 @@ public class ExcelSplitter {
                     for (WriteTask task : entry.getValue()) {
                         Sheet srcSheet = srcWb.getSheet(task.cfg().sheetName());
                         if (srcSheet == null) continue;
-                        ExcelUtil.copyHeaderToWorkbook(srcSheet, tgtWb,
-                                task.cfg().sheetName(), task.cfg().headerIndex() - 1);
                         Sheet tgtSheet = tgtWb.getSheet(task.cfg().sheetName());
-                        Row templateRow = srcSheet.getRow(task.cfg().headerIndex());
-                        ExcelUtil.writeDataRowsToSheet(tgtSheet, tgtWb, templateRow,
-                                task.cfg().headerIndex(), task.rows());
-                        // Complex split keeps the source grid (identity columns), so the
-                        // dropdowns ride along at their original positions.
-                        ExcelUtil.copyDataValidations(srcSheet, tgtSheet, null);
+                        if (tgtSheet == null) {
+                            // First task on this sheet: header region, layout, merges,
+                            // conditional formatting and dropdowns are copied with the rows.
+                            tgtSheet = ExcelUtil.copySplitSheet(srcSheet, tgtWb, task.cfg().sheetName(),
+                                    task.cfg().headerIndex() - 1, task.rows(),
+                                    ExcelUtil.extractValidations(srcSheet),
+                                    ExcelUtil.extractConditionalFormattings(srcSheet));
+                        } else {
+                            // A second entry feeding the same sheet of the same output file:
+                            // the sheet skeleton already exists, only copy the extra rows.
+                            ExcelUtil.copySplitDataRows(srcSheet, tgtSheet, task.rows());
+                        }
                     }
                     try (FileOutputStream fos = new FileOutputStream(outPath.toFile())) {
                         tgtWb.write(fos);
@@ -594,27 +581,6 @@ public class ExcelSplitter {
         logger.info("Complex split completed | normalConfigs={}, copyAllConfigs={}, outputFiles={}",
                 normalConfigs.size(), copyAllConfigs.size(), outputPaths.size());
         return new SplitResult(outputPaths.size(), outputPaths);
-    }
-
-    private static List<List<String>> buildHeaders(Map<Integer, String> headMap) {
-        List<List<String>> headers = new ArrayList<>();
-        new TreeMap<>(headMap).forEach((index, name) -> headers.add(Collections.singletonList(name)));
-        return headers;
-    }
-
-    private static List<List<Object>> buildRows(Map<Integer, String> headMap,
-                                                List<Map<Integer, Object>> dataList) {
-        List<Integer> sortedKeys = new ArrayList<>(new TreeMap<>(headMap).keySet());
-        List<List<Object>> rows = new ArrayList<>();
-        for (Map<Integer, Object> rowMap : dataList) {
-            List<Object> row = new ArrayList<>();
-            for (Integer key : sortedKeys) {
-                Object val = rowMap.get(key);
-                row.add(val != null ? val : "");
-            }
-            rows.add(row);
-        }
-        return rows;
     }
 
     private String outputFileName(String suffix) {

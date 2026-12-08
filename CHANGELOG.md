@@ -4,25 +4,39 @@ All notable changes to FengYu. Format based on [Keep a Changelog](https://keepac
 
 ---
 
-## [Unreleased]
+## [4.0.6] — 2026-12-08
 
 ### ✨ Added
 - **New official plugin: Web Kiosk (`fan.summer.webkiosk`).** Keeps one web dashboard on an
-  unattended fullscreen display: the worker launches a locally installed Chromium-family browser
-  (Edge, Chrome, Chromium, UOS/360; Firefox is not supported) with `--kiosk`, a persistent login
-  profile under the plugin's private data directory, and a loopback DevTools connection driven
-  over the JDK's built-in WebSocket. A memory guard samples the page heap and DOM node count and
-  reloads leaking dashboards before the tab dies, an optional automatic login refills the login
-  form (selectors optional, password stored owner-only in the plugin data directory and never
-  returned by the RPC API), and a watchdog relaunches the window after a browser exit or renderer
-  crash with 2 s → 60 s backoff. Pure UI — seven RPCs for its panel, no AI tools, `network`
-  permission only; it is a display-only kiosk, not browser automation (the built-in Browser
-  Capability remains the automation surface).
+  unattended fullscreen display using the app's own built-in browser — the desktop shell owns the
+  fullscreen kiosk window with a persistent login partition, so cookies and storage survive every
+  reload and relaunch and the page stays first-party ("stay signed in" actually works). A memory
+  guard samples the page's JavaScript heap and DOM node count and reloads leaking dashboards
+  before the tab dies, a watchdog reopens the window when it closes or crashes, an optional
+  automatic login refills and submits the login form (credentials stored owner-only in the plugin
+  data directory, used only by the shell, never returned by the RPC API), a load-failure page
+  shows the failure reason and retries the URL automatically with a countdown, and an exit button
+  or a 2-second Esc hold leaves the kiosk. The plugin panel is a thin proxy over the backend
+  kiosk broker, so the window needs the desktop app — a backend started without it (plain
+  browser) gets a localized error instead of a window. Pure UI — six RPCs for its panel, no AI
+  tools, `network` permission only; it is a display-only kiosk, not browser automation (the
+  built-in Browser Capability remains the automation surface).
 - **Compose and batch editors can apply system fonts.** A font picker in the rich-text toolbar
   lists the font families installed on this machine — enumerated by the email worker through the
   new `email_fonts_list` RPC, with a standard-family fallback where enumeration is unavailable.
   `font-family` now survives both the iframe and Worker sanitizers, so a chosen font renders for
   every recipient that has it installed.
+
+### 🐛 Fixed
+- **Excel splits preserve every cell's format in all three modes.** Splitting by sheet, by
+  column, or by a complex rule now copies rows with POI instead of rebuilding them with the
+  streaming writer: per-cell styles, typed values (dates stay dates, formulas stay formulas),
+  hyperlinks, comments, column widths, row heights, merged regions, freeze panes, autofilter,
+  conditional formatting, and data validations are carried over to every generated file. Merges,
+  relative formula references, and conditional-format/validation ranges shift with the packed row
+  layout while absolute references stay put; `.xls` sources get a field-by-field style clone
+  into the modern format (their by-column writer runs single-threaded — parallel reads of a
+  shared legacy workbook corrupt it).
 
 ## [4.0.4] — 2026-10-19
 

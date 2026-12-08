@@ -14,7 +14,6 @@ import java.util.ResourceBundle;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,17 +48,19 @@ class WebKioskMessagesTest {
     void summariesAreLocalized() {
         WorkerLocale.set("en");
         assertEquals("Kiosk stopped; the login profile is kept", msgs.get("bk.stopped"));
+        assertEquals("The web kiosk is available only in the iFlow desktop app",
+                msgs.get("bk.err.desktopUnavailable"));
         WorkerLocale.set("zh");
         assertEquals("大屏已停止，登录配置已保留", msgs.get("bk.stopped"));
-        assertEquals("找到 2 个浏览器", msgs.format("bk.browsersFound", 2));
+        assertEquals("网页大屏仅在智流平台桌面版中可用", msgs.get("bk.err.desktopUnavailable"));
     }
 
     @Test
-    void invalidSettingsBecomeALocalizedInvalidArgumentError() throws Exception {
+    void invalidSettingsBecomeALocalizedInvalidArgumentError() {
         WorkerLocale.set("zh");
-        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir);
-        SaveSettingsInput bad = new SaveSettingsInput("not-a-url", null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null);
+        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, offlineBroker());
+        SaveSettingsInput bad = new SaveSettingsInput("not-a-url", null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null);
 
         RpcException e = assertThrows(RpcException.class, () -> handlers.saveSettings(bad, null));
 
@@ -68,39 +69,42 @@ class WebKioskMessagesTest {
     }
 
     @Test
-    void startingWithoutAUrlIsRejectedBeforeAnythingLaunches() throws Exception {
+    void startingWithoutAUrlIsRejectedBeforeAnythingIsOpened() {
         WorkerLocale.set("en");
-        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir);
+        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, offlineBroker());
 
         RpcException e = assertThrows(RpcException.class, () -> handlers.start(new StartInput(null), null));
 
         assertEquals(RpcError.Code.INVALID_ARGUMENT, e.semanticCode());
         assertEquals("The dashboard URL must be an absolute http(s) address", e.getMessage());
-        assertFalse(handlers.status(null, null).running(), "nothing may have been launched");
+        assertFalse(handlers.status(null, null).running(), "nothing may have been opened");
     }
 
     @Test
     void savedPasswordNeverComesBackInAResponse() throws Exception {
         WorkerLocale.set("en");
-        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir);
-        SaveSettingsInput withPassword = new SaveSettingsInput("https://dash.example.com/", null, null, null, null,
-                null, null, null, true, "alice", "top-secret", false, null, null, null, null, null);
+        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, runningBroker());
+        SaveSettingsInput withPassword = new SaveSettingsInput("https://dash.example.com/", null, null,
+                null, null, null, null, true, "alice", "top-secret", false, null, null, null, null);
 
         handlers.saveSettings(withPassword, null);
 
         String settings = String.valueOf(handlers.getSettings(null, null));
         String status = String.valueOf(handlers.status(null, null));
+        String started = String.valueOf(handlers.start(new StartInput(null), null));
         assertTrue(settings.contains("hasPassword=true"));
-        assertFalse(settings.contains("top-secret"));
-        assertFalse(status.contains("top-secret"));
+        assertFalse(settings.contains("top-secret"), "password leaked through getSettings");
+        assertFalse(status.contains("top-secret"), "password leaked through status");
+        assertFalse(started.contains("top-secret"), "password leaked through start");
         assertTrue(handlers.getSettings(null, null).autoLogin().hasPassword());
-        assertNull(handlers.getSettings(null, null).browserPath());
     }
 
     @Test
-    void statusReportsStoppedBeforeTheFirstLaunch() {
+    void statusReportsStoppedBeforeTheFirstStart() {
         WorkerLocale.set("en");
-        var status = new WebKioskRpcHandlers(dataDir).status(null, null);
+        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, offlineBroker());
+
+        var status = handlers.status(null, null);
 
         assertTrue(status.success());
         assertFalse(status.running());
@@ -112,9 +116,66 @@ class WebKioskMessagesTest {
     @Test
     void reloadAndStopWithoutAKioskAreNoOps() {
         WorkerLocale.set("en");
-        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir);
+        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, offlineBroker());
 
         assertFalse(handlers.reload(new fan.summer.webkiosk.contract.WebKioskContract.ReloadInput("test"), null).success());
         assertFalse(handlers.stop(null, null).running());
+    }
+
+    /** A broker that always reports "no desktop shell attached" — the shell-less backend case. */
+    private KioskBroker offlineBroker() {
+        return new ShelllessBroker();
+    }
+
+    /** A broker reporting a running kiosk; its answer payload never carries the password. */
+    private KioskBroker runningBroker() {
+        return new KioskBroker() {
+            private KioskRuntime running() {
+                return new KioskRuntime(true, KioskRuntime.STATE_RUNNING, "https://dash.example.com/",
+                        "Dash", KioskRuntime.LOGGED_IN_YES, 0, null, 0, 0, null);
+            }
+
+            @Override
+            public KioskRuntime open(OpenRequest request) {
+                return running();
+            }
+
+            @Override
+            public KioskRuntime close(String id) {
+                return KioskRuntime.stopped();
+            }
+
+            @Override
+            public KioskRuntime status(String id) {
+                return running();
+            }
+
+            @Override
+            public KioskRuntime reload(String id, String reason) {
+                return running();
+            }
+        };
+    }
+
+    private static class ShelllessBroker implements KioskBroker {
+        @Override
+        public KioskRuntime open(OpenRequest request) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime close(String id) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime status(String id) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime reload(String id, String reason) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
     }
 }

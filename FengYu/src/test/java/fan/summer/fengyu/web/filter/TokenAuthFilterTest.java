@@ -71,6 +71,31 @@ class TokenAuthFilterTest {
         assertRejected(loopback(new MockHttpServletRequest("POST", "/api/agent/webhook-triggers")));
     }
 
+    /**
+     * Only the exact plugin kiosk broker POST shape bypasses the launch token: workers carry the
+     * per-plugin FENGYU_KIOSK_BROKER_TOKEN credential (checked inside PluginKioskController), never the
+     * launch token. Sibling plugin-runtime paths and shape variants stay launch-token gated.
+     */
+    @Test
+    void onlyPluginKioskBrokerPostsBypassTheLaunchToken() throws Exception {
+        System.setProperty(HeadlessLauncher.TOKEN_PROPERTY, "desktop-token");
+        var kiosk = loopback(
+                new MockHttpServletRequest("POST", "/api/plugin-runtime/fan.summer.webkiosk/kiosk"));
+        var response = new MockHttpServletResponse();
+        var invoked = new AtomicBoolean();
+
+        filter.doFilter(kiosk, response, (req, res) -> invoked.set(true));
+
+        assertTrue(invoked.get(), "the controller performs independent per-plugin auth");
+
+        assertRejected(loopback(new MockHttpServletRequest("GET",
+                "/api/plugin-runtime/fan.summer.webkiosk/kiosk")));
+        assertRejected(loopback(new MockHttpServletRequest("POST",
+                "/api/plugin-runtime/fan.summer.webkiosk/kiosk/extra")));
+        assertRejected(loopback(new MockHttpServletRequest("POST", "/api/plugin-runtime/kiosk")));
+        assertRejected(loopback(new MockHttpServletRequest("POST", "/api/plugin-runtime")));
+    }
+
     @Test
     void agentEventSourceRedeemsAOneTimeTicket() throws Exception {
         System.setProperty(HeadlessLauncher.TOKEN_PROPERTY, "desktop-token");

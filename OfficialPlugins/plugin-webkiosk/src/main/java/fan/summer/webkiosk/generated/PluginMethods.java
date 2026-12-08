@@ -4,7 +4,6 @@ package fan.summer.webkiosk.generated;
 public final class PluginMethods {
   private PluginMethods() {}
 
-  public static final String DETECT_BROWSERS = "detectBrowsers";
   public static final String GET_SETTINGS = "getSettings";
   public static final String RELOAD = "reload";
   public static final String SAVE_SETTINGS = "saveSettings";

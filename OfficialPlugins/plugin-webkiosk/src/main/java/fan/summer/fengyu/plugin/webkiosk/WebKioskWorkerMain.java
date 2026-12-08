@@ -2,8 +2,6 @@ package fan.summer.fengyu.plugin.webkiosk;
 
 import fan.summer.fengyu.sdk.JsonRpcWorker;
 import fan.summer.fengyu.sdk.PluginEnvironment;
-import fan.summer.webkiosk.contract.WebKioskContract.DetectInput;
-import fan.summer.webkiosk.contract.WebKioskContract.DetectOutput;
 import fan.summer.webkiosk.contract.WebKioskContract.GetSettingsInput;
 import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadInput;
@@ -20,8 +18,9 @@ import java.nio.file.Path;
 /**
  * Web Kiosk worker. Speaks newline-delimited JSON-RPC 2.0 on stdio. Every method is registered
  * through the typed {@link JsonRpcWorker#method} API with the generated {@link PluginMethods}
- * constants. A shutdown hook closes the kiosk browser when the host stops the worker, so the
- * display never keeps running without its memory guard.
+ * constants; each handler is a thin proxy onto the backend kiosk broker, and the desktop shell
+ * executes the actual window work. There is nothing local to clean up when the host stops the
+ * worker, so no shutdown hook is installed — the shell keeps owning the kiosk.
  */
 public final class WebKioskWorkerMain {
 
@@ -29,7 +28,6 @@ public final class WebKioskWorkerMain {
 
     public static void main(String[] args) throws Exception {
         WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir());
-        Runtime.getRuntime().addShutdownHook(new Thread(handlers::shutdown, "kiosk-shutdown"));
         worker(handlers).run();
     }
 
@@ -40,8 +38,7 @@ public final class WebKioskWorkerMain {
                 .method(PluginMethods.STATUS, StatusInput.class, StatusOutput.class, handlers::status)
                 .method(PluginMethods.RELOAD, ReloadInput.class, ReloadOutput.class, handlers::reload)
                 .method(PluginMethods.GET_SETTINGS, GetSettingsInput.class, KioskConfig.class, handlers::getSettings)
-                .method(PluginMethods.SAVE_SETTINGS, SaveSettingsInput.class, KioskConfig.class, handlers::saveSettings)
-                .method(PluginMethods.DETECT_BROWSERS, DetectInput.class, DetectOutput.class, handlers::detectBrowsers);
+                .method(PluginMethods.SAVE_SETTINGS, SaveSettingsInput.class, KioskConfig.class, handlers::saveSettings);
     }
 
     /**

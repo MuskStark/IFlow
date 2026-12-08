@@ -24,8 +24,7 @@ class OfficialSdkUsageTest {
         Pattern shadows = Pattern.compile("\\b(?:class|record|interface)\\s+(?:JsonRpcWorker|PluginHandler|RpcContext)\\b");
 
         assertFalse(shadows.matcher(allSource).find(), "webkiosk package must not shadow official SDK types");
-        // The protocol stream is owned by the SDK: the package never reads stdin itself (its one
-        // readLine drains the *browser's* stderr, which is a different stream).
+        // The protocol stream is owned by the SDK: the package never reads stdin itself.
         assertFalse(allSource.contains("System.in"), "webkiosk package must not implement a JSON-RPC loop");
         assertTrue(allSource.contains("import fan.summer.fengyu.sdk.JsonRpcWorker;"),
                 "webkiosk package must use the official SDK worker runtime");

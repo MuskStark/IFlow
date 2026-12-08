@@ -1,58 +1,25 @@
 /**
- * Pure helpers for the Web Kiosk control panel: memory-guard level, uptime splitting,
- * browser selection mode, and the save-payload assembly rules. Kept free of Vue so
- * `kioskState.test.ts` can pin the behaviour without mounting Vuetify under jsdom.
+ * Pure helpers for the Web Kiosk control panel: memory-guard level, DOM-node level, and the
+ * save-payload assembly rules. Kept free of Vue so `kioskState.test.ts` can pin the behaviour
+ * without mounting Vuetify under jsdom.
  */
 import type { GetSettingsOutput, SaveSettingsInput } from './generated/fengyu-rpc'
 
 export type MemoryLevel = 'ok' | 'warning' | 'error'
 
-/** Percentage (0-100, clamped) of the configured reload threshold currently in use. */
-export function memoryPercent(heapUsedMb: number, heapLimitMb: number): number {
-  if (heapLimitMb <= 0 || heapUsedMb <= 0) return 0
-  return Math.min(100, Math.round((heapUsedMb / heapLimitMb) * 100))
+/** Percentage (0-100, clamped) of a configured limit currently in use. */
+export function usagePercent(used: number, limit: number): number {
+  if (limit <= 0 || used <= 0) return 0
+  return Math.min(100, Math.round((used / limit) * 100))
 }
 
-/** ok below 70% of the threshold, warning below 90%, error at or above 90%. */
-export function memoryLevel(heapUsedMb: number, heapLimitMb: number): MemoryLevel {
-  if (heapLimitMb <= 0 || heapUsedMb <= 0) return 'ok'
-  const ratio = heapUsedMb / heapLimitMb
+/** ok below 70% of the limit, warning below 90%, error at or above 90%. */
+export function usageLevel(used: number, limit: number): MemoryLevel {
+  if (limit <= 0 || used <= 0) return 'ok'
+  const ratio = used / limit
   if (ratio >= 0.9) return 'error'
   if (ratio >= 0.7) return 'warning'
   return 'ok'
-}
-
-export interface UptimeParts {
-  hours: number
-  minutes: number
-  seconds: number
-}
-
-/** Split an uptime in seconds into whole hours/minutes/seconds (negative input → zeroed). */
-export function splitUptime(totalSeconds: number): UptimeParts {
-  const safe = Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.floor(totalSeconds) : 0
-  return {
-    hours: Math.floor(safe / 3600),
-    minutes: Math.floor((safe % 3600) / 60),
-    seconds: safe % 60,
-  }
-}
-
-export type BrowserMode = 'auto' | 'saved' | 'custom'
-
-/**
- * Pick the browser select value for a saved path: 'auto' when nothing is saved, 'saved'
- * (with the matched path) when the path is one of the detected browsers, 'custom' when a
- * saved path is not among the detected ones — the free-text field then shows it.
- */
-export function resolveBrowserMode(
-  savedPath: string | null | undefined,
-  detectedPaths: readonly string[],
-): { mode: BrowserMode; matchedPath: string | null } {
-  const saved = (savedPath ?? '').trim()
-  if (saved === '') return { mode: 'auto', matchedPath: null }
-  if (detectedPaths.includes(saved)) return { mode: 'saved', matchedPath: saved }
-  return { mode: 'custom', matchedPath: null }
 }
 
 /**
@@ -61,14 +28,12 @@ export function resolveBrowserMode(
  */
 export interface KioskForm {
   url: string
-  browserPath: string
   heapLimitMb: number
   nodeLimit: number
   maxSessionMinutes: number
   checkIntervalSeconds: number
   minReloadIntervalSeconds: number
   autoRelaunch: boolean
-  extraArgs: string
   autoLoginEnabled: boolean
   loginUsername: string
   loginPassword: string
@@ -84,14 +49,12 @@ export function formFromSettings(config: GetSettingsOutput): KioskForm {
   const login = config.autoLogin
   return {
     url: config.url ?? '',
-    browserPath: config.browserPath ?? '',
     heapLimitMb: config.heapLimitMb,
     nodeLimit: config.nodeLimit,
     maxSessionMinutes: config.maxSessionMinutes,
     checkIntervalSeconds: config.checkIntervalSeconds,
     minReloadIntervalSeconds: config.minReloadIntervalSeconds,
     autoRelaunch: config.autoRelaunch,
-    extraArgs: config.extraArgs ?? '',
     autoLoginEnabled: login?.enabled ?? false,
     loginUsername: login?.username ?? '',
     loginPassword: '',
@@ -119,11 +82,9 @@ const ADVANCED_KEYS: readonly AdvancedKey[] = ['userSelector', 'passwordSelector
 export function buildSavePayload(form: KioskForm, saved: GetSettingsOutput | null): SaveSettingsInput {
   const payload: SaveSettingsInput = {
     url: form.url,
-    browserPath: form.browserPath,
     autoRelaunch: form.autoRelaunch,
     autoLoginEnabled: form.autoLoginEnabled,
     loginUsername: form.loginUsername,
-    extraArgs: form.extraArgs,
   }
 
   const numeric: Array<[NumericKey, number]> = [
@@ -152,13 +113,22 @@ export function buildSavePayload(form: KioskForm, saved: GetSettingsOutput | nul
 const REASON_KEYS: Record<string, string> = {
   heap: 'wk.reason.heap',
   nodes: 'wk.reason.nodes',
+  session: 'wk.reason.age',
   age: 'wk.reason.age',
   manual: 'wk.reason.manual',
-  'renderer-crashed': 'wk.reason.rendererCrashed',
+  crash: 'wk.reason.crash',
+  'renderer-crashed': 'wk.reason.crash',
 }
 
-/** i18n key for a known worker reload reason; null for unknown reasons (shown raw). */
+/** i18n key for a known shell reload reason; null for unknown reasons (shown raw). */
 export function reloadReasonKey(reason: string | null | undefined): string | null {
   if (!reason) return null
   return REASON_KEYS[reason] ?? null
+}
+
+/** i18n key for the fixed yes/no/unknown login state; unknown reasons map to 'unknown'. */
+export function loginStateKey(loggedIn: string | null | undefined): string {
+  if (loggedIn === 'yes') return 'wk.login.in'
+  if (loggedIn === 'no') return 'wk.login.out'
+  return 'wk.login.unknown'
 }

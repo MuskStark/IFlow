@@ -80,15 +80,13 @@ class SettingsStore {
         KioskSettings d = KioskSettings.defaults();
         return new KioskSettings(
                 loaded.url() == null ? "" : loaded.url(),
-                loaded.browserPath() == null ? "" : loaded.browserPath(),
                 loaded.heapLimitMb() <= 0 ? d.heapLimitMb() : loaded.heapLimitMb(),
                 loaded.nodeLimit() <= 0 ? d.nodeLimit() : loaded.nodeLimit(),
                 Math.max(0, loaded.maxSessionMinutes()),
                 loaded.checkIntervalSeconds() <= 0 ? d.checkIntervalSeconds() : loaded.checkIntervalSeconds(),
                 loaded.minReloadIntervalSeconds() <= 0 ? d.minReloadIntervalSeconds() : loaded.minReloadIntervalSeconds(),
                 loaded.autoRelaunch(),
-                loaded.autoLogin() == null ? KioskSettings.LoginSettings.DISABLED : loaded.autoLogin(),
-                loaded.extraArgs() == null ? "" : loaded.extraArgs());
+                loaded.autoLogin() == null ? KioskSettings.LoginSettings.DISABLED : loaded.autoLogin());
     }
 
     private static void restrictToOwner(Path path) {

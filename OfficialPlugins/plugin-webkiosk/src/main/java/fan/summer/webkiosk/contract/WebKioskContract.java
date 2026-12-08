@@ -6,35 +6,35 @@ import fan.summer.fengyu.sdk.contract.FengYuField;
 import fan.summer.fengyu.sdk.contract.FengYuRpc;
 import fan.summer.fengyu.sdk.contract.FengYuSensitive;
 
-import java.util.List;
-
 /**
  * Code-first RPC contract for the Web Kiosk plugin. The DevKit annotation processor extracts
  * this interface at compile time; the CLI Manifest Compiler merges it with
  * {@code manifest.base.json} into the final {@code manifest.json}.
  *
- * <p>The kiosk opens one web page in a locked fullscreen browser window that keeps its own
- * login profile. A memory guard reloads the page before a leaking dashboard exhausts the tab
- * heap, and a watchdog relaunches the window whenever the browser process goes away.
+ * <p>The plugin remote-controls a kiosk window that the iFlow desktop shell owns: the shell
+ * runs the fullscreen window on its own persistent login profile, guards the page's memory,
+ * relaunches after a crash and can replay the login form. The worker is a thin, typed proxy
+ * that forwards panel calls to the backend kiosk broker; no external browser is launched and
+ * no DevTools protocol is used.
  */
 @FengYuContract
 public interface WebKioskContract {
 
     @FengYuRpc(name = "start",
-            description = "Open the saved URL in the locked fullscreen kiosk window (persistent login profile, memory guard, relaunch watchdog). Saves a provided url first.",
+            description = "Open the saved URL in the shell-owned fullscreen kiosk window (persistent login profile, memory guard, relaunch watchdog). Saves a provided url first. Requires the iFlow desktop app.",
             timeoutSeconds = 60)
     StatusOutput start(StartInput input, RpcContext context);
 
     @FengYuRpc(name = "stop",
-            description = "Close the kiosk window and stop the guard. The login profile is kept for the next start.")
+            description = "Close the kiosk window. The login profile is kept for the next start.")
     StatusOutput stop(StopInput input, RpcContext context);
 
     @FengYuRpc(name = "status",
-            description = "Report the kiosk state: running flag, page URL/title, heap and DOM usage against the thresholds, reload counter, login state and last error.")
+            description = "Report the kiosk state: running flag, state (running | stopped | restarting), page URL/title, login state, heap and DOM usage against the thresholds, reload counter, last reload reason and last error.")
     StatusOutput status(StatusInput input, RpcContext context);
 
     @FengYuRpc(name = "reload",
-            description = "Reload the kiosk page now (same effect as the automatic guard reload). No-op when the kiosk is not running.")
+            description = "Reload the kiosk page now. No-op when the kiosk is not running.")
     ReloadOutput reload(ReloadInput input, RpcContext context);
 
     @FengYuRpc(name = "getSettings",
@@ -42,12 +42,8 @@ public interface WebKioskContract {
     KioskConfig getSettings(GetSettingsInput input, RpcContext context);
 
     @FengYuRpc(name = "saveSettings",
-            description = "Validate and persist the kiosk settings. Null/blank fields keep their current value; thresholds apply to a running kiosk immediately, other fields on its next launch.")
+            description = "Validate and persist the kiosk settings. Null/blank fields keep their current value; everything applies at the next start of the kiosk window.")
     KioskConfig saveSettings(SaveSettingsInput input, RpcContext context);
-
-    @FengYuRpc(name = "detectBrowsers",
-            description = "List the Chromium-based browsers found on this machine (Edge, Chrome, Chromium and common domestic builds), most preferred first.")
-    DetectOutput detectBrowsers(DetectInput input, RpcContext context);
 
     // ---- inputs -------------------------------------------------------------
 
@@ -67,14 +63,9 @@ public interface WebKioskContract {
 
     record GetSettingsInput() {}
 
-    record DetectInput() {}
-
     record SaveSettingsInput(
             @FengYuField(description = "Absolute http(s) URL of the dashboard.")
             String url,
-
-            @FengYuField(description = "Executable of the browser to use. Empty = the first browser found by detectBrowsers. Omit the field to keep the stored path; a blank value clears it back to auto-detect.")
-            String browserPath,
 
             @FengYuField(description = "Reload the page once the JavaScript heap reaches this many MB (the leaking-dashboard guard).",
                     minimum = 128, maximum = 8192)
@@ -94,7 +85,7 @@ public interface WebKioskContract {
                     minimum = 10, maximum = 3600)
             Integer minReloadIntervalSeconds,
 
-            @FengYuField(description = "Relaunch the window automatically when the browser process exits or crashes (keeps the display fullscreen unattended).")
+            @FengYuField(description = "Relaunch the kiosk window automatically when the shell observes it gone or crashed (keeps the display fullscreen unattended).")
             Boolean autoRelaunch,
 
             @FengYuField(description = "Fill the login form automatically whenever the kiosk lands on the login page after a reload or relaunch.")
@@ -120,10 +111,7 @@ public interface WebKioskContract {
             String submitSelector,
 
             @FengYuField(description = "Regular expression matched against the page URL to recognise the login page.")
-            String loginUrlPattern,
-
-            @FengYuField(description = "Extra browser command-line arguments, one per line or separated by spaces.")
-            String extraArgs
+            String loginUrlPattern
     ) {}
 
     // ---- outputs ------------------------------------------------------------
@@ -155,9 +143,6 @@ public interface WebKioskContract {
             @FengYuField(description = "Absolute http(s) URL of the dashboard.", required = true)
             String url,
 
-            @FengYuField(description = "Executable of the browser to use (empty = auto-detect).", nullable = true)
-            String browserPath,
-
             @FengYuField(description = "JavaScript-heap reload threshold in MB.", required = true)
             int heapLimitMb,
 
@@ -173,14 +158,11 @@ public interface WebKioskContract {
             @FengYuField(description = "Minimum seconds between two guard reloads.", required = true)
             int minReloadIntervalSeconds,
 
-            @FengYuField(description = "Relaunch the window when the browser process exits.")
+            @FengYuField(description = "Relaunch the kiosk window when the shell observes it gone or crashed.")
             boolean autoRelaunch,
 
             @FengYuField(description = "Automatic login form settings.")
-            LoginConfig autoLogin,
-
-            @FengYuField(description = "Extra browser command-line arguments.", nullable = true)
-            String extraArgs
+            LoginConfig autoLogin
     ) {}
 
     record StatusOutput(
@@ -193,7 +175,7 @@ public interface WebKioskContract {
             @FengYuField(description = "true while the kiosk window is open and guarded.")
             boolean running,
 
-            @FengYuField(description = "running | stopped | error")
+            @FengYuField(description = "running | stopped | restarting")
             String state,
 
             @FengYuField(description = "Page currently shown in the kiosk.", nullable = true)
@@ -202,37 +184,25 @@ public interface WebKioskContract {
             @FengYuField(description = "Title of the page currently shown.", nullable = true)
             String title,
 
-            @FengYuField(description = "Browser executable in use.", nullable = true)
-            String browserPath,
+            @FengYuField(description = "yes | no | unknown — the login state of the kiosk page.")
+            String loggedIn,
 
             @FengYuField(description = "JavaScript heap currently used by the page, in MB.")
             int heapUsedMb,
 
-            @FengYuField(description = "JavaScript heap size limit of the browser (the tab ceiling), in MB; 0 while unknown.")
-            int heapSizeLimitMb,
-
             @FengYuField(description = "DOM nodes currently held by the page.")
             int nodes,
 
-            @FengYuField(description = "Seconds since the kiosk window was last launched.")
-            long uptimeSeconds,
-
-            @FengYuField(description = "Reloads performed since the worker started (automatic + manual).")
+            @FengYuField(description = "Reloads performed by the shell for this kiosk (automatic + manual).")
             long reloadCount,
 
             @FengYuField(description = "Reason of the most recent reload.", nullable = true)
             String lastReloadReason,
 
-            @FengYuField(description = "ISO-8601 time of the most recent reload.", nullable = true)
-            String lastReloadAt,
-
-            @FengYuField(description = "logged-in | login-page | unknown — derived from the page URL and the login URL pattern.")
-            String loggedIn,
-
-            @FengYuField(description = "Most recent launch/guard error.", nullable = true)
+            @FengYuField(description = "Most recent guard/relaunch error.", nullable = true)
             String lastError,
 
-            @FengYuField(description = "Settings currently in effect.")
+            @FengYuField(description = "Settings currently saved for the kiosk.")
             KioskConfig config
     ) {}
 
@@ -245,24 +215,5 @@ public interface WebKioskContract {
 
             @FengYuField(description = "Total reloads after this one.")
             long reloadCount
-    ) {}
-
-    record BrowserInfo(
-            @FengYuField(description = "Display name (Edge, Google Chrome, Chromium, …).", required = true)
-            String name,
-
-            @FengYuField(description = "Absolute path of the executable.", required = true)
-            String path
-    ) {}
-
-    record DetectOutput(
-            @FengYuField(description = "true when the scan succeeded.")
-            boolean success,
-
-            @FengYuField(description = "Short localized result summary.", required = true)
-            String summary,
-
-            @FengYuField(description = "Browsers found, most preferred first.", required = true)
-            List<BrowserInfo> browsers
     ) {}
 }

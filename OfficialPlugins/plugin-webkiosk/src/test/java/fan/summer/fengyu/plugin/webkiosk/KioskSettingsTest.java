@@ -4,11 +4,8 @@ import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,8 +13,8 @@ class KioskSettingsTest {
 
     private static SaveSettingsInput save(String url, Integer heapMb, Boolean autoLogin, String user,
                                           String password, Boolean clearPassword) {
-        return new SaveSettingsInput(url, null, heapMb, null, null, null, null, null, autoLogin, user, password,
-                clearPassword, null, null, null, null, null);
+        return new SaveSettingsInput(url, heapMb, null, null, null, null, null, autoLogin, user,
+                password, clearPassword, null, null, null, null);
     }
 
     @Test
@@ -42,23 +39,6 @@ class KioskSettingsTest {
         KioskSettings again = s.apply(save(null, null, null, null, null, null));
         assertEquals("https://dash.example.com/screen", again.url());
         assertEquals(1024, again.heapLimitMb());
-    }
-
-    @Test
-    void browserPathOmittedKeepsStoredPathAndBlankClearsBackToAutoDetect() {
-        SaveSettingsInput withBrowser = new SaveSettingsInput("https://a.example/", "/usr/bin/google-chrome",
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
-        KioskSettings saved = KioskSettings.defaults().apply(withBrowser);
-        assertEquals("/usr/bin/google-chrome", saved.browserPath());
-
-        // A partial save without the field keeps the stored browser…
-        KioskSettings kept = saved.apply(save("https://a.example/", null, null, null, null, null));
-        assertEquals("/usr/bin/google-chrome", kept.browserPath());
-
-        // …while the panel's explicit Auto choice (blank) clears back to auto-detect.
-        SaveSettingsInput autoChoice = new SaveSettingsInput("https://a.example/", "  ",
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
-        assertEquals("", saved.apply(autoChoice).browserPath());
     }
 
     @Test
@@ -117,8 +97,8 @@ class KioskSettingsTest {
     @Test
     void invalidLoginPatternIsRejected() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> KioskSettings.defaults()
-                .apply(new SaveSettingsInput("https://a.example/", null, null, null, null, null, null, null,
-                        null, null, null, null, null, null, null, "([unclosed", null)));
+                .apply(new SaveSettingsInput("https://a.example/", null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, "([unclosed")));
         assertEquals(KioskSettings.ERR_LOGIN_PATTERN, e.getMessage());
     }
 
@@ -128,13 +108,5 @@ class KioskSettingsTest {
                 new KioskSettings.LoginSettings(false, "", "", "", "", "", "  ").loginPattern().pattern());
         assertEquals(KioskSettings.DEFAULT_LOGIN_URL_PATTERN,
                 new KioskSettings.LoginSettings(false, "", "", "", "", "", "([unclosed").loginPattern().pattern());
-    }
-
-    @Test
-    void extraArgsAreTokenizedWithQuotes() {
-        KioskSettings s = new KioskSettings("https://a.example/", "", 1024, 1000, 0, 15, 60, true,
-                KioskSettings.LoginSettings.DISABLED, "  --window-position=1920,0   \"--window-name=Big Screen\" ");
-        assertEquals(List.of("--window-position=1920,0", "--window-name=Big Screen"), s.extraArgsList());
-        assertNull(s.toConfig().browserPath());
     }
 }

@@ -5,38 +5,33 @@ import fan.summer.webkiosk.contract.WebKioskContract.LoginConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
 
 import java.net.URI;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 /**
  * Effective kiosk configuration (the persisted model) plus the merge/validate rules that turn a
  * {@link SaveSettingsInput} into one. This is the only class that holds the login password; the
- * contract-facing {@link #toConfig()} view never exposes it.
+ * contract-facing {@link #toConfig()} view never exposes it, and the password leaves the worker
+ * only inside {@code kiosk_open}'s {@code login} object.
  *
- * @param url                     absolute http(s) page the kiosk opens
- * @param browserPath             browser executable, empty = auto-detect
- * @param heapLimitMb             reload once the page's JavaScript heap reaches this size
- * @param nodeLimit               reload once the page holds this many DOM nodes
- * @param maxSessionMinutes       reload at least this often (0 = off)
- * @param checkIntervalSeconds    seconds between memory samples
+ * @param url                      absolute http(s) page the kiosk opens
+ * @param heapLimitMb              reload once the page's JavaScript heap reaches this size
+ * @param nodeLimit                reload once the page holds this many DOM nodes
+ * @param maxSessionMinutes        reload at least this often (0 = off)
+ * @param checkIntervalSeconds     seconds between memory samples
  * @param minReloadIntervalSeconds minimum seconds between two guard reloads
- * @param autoRelaunch            relaunch the window when the browser process exits
- * @param autoLogin               automatic login-form settings
- * @param extraArgs               extra browser command-line arguments
+ * @param autoRelaunch             relaunch the window when the shell observes it gone or crashed
+ * @param autoLogin                automatic login-form settings
  */
 public record KioskSettings(
         String url,
-        String browserPath,
         int heapLimitMb,
         int nodeLimit,
         int maxSessionMinutes,
         int checkIntervalSeconds,
         int minReloadIntervalSeconds,
         boolean autoRelaunch,
-        LoginSettings autoLogin,
-        String extraArgs) {
+        LoginSettings autoLogin) {
 
     /**
      * Matches the URL of a typical login page; overridden by the user when a system differs. Each
@@ -49,6 +44,7 @@ public record KioskSettings(
     /** Message keys raised by {@link #apply}; the handlers resolve them through the message bundle. */
     public static final String ERR_URL = "bk.err.url";
     public static final String ERR_LOGIN_PATTERN = "bk.err.loginPattern";
+    public static final String ERR_DESKTOP_UNAVAILABLE = "bk.err.desktopUnavailable";
 
     /**
      * Automatic login settings. {@code password} is stored in the plugin's private data directory
@@ -90,23 +86,22 @@ public record KioskSettings(
 
     public static KioskSettings defaults() {
         return new KioskSettings(
-                "", "",
+                "",
                 1536, 600_000,
                 360,
                 15, 60,
                 true,
-                LoginSettings.DISABLED,
-                "");
+                LoginSettings.DISABLED);
     }
 
-    /** Thresholds that a running kiosk re-reads between samples. */
+    /** Thresholds sent with {@code kiosk_open}; the shell's guard runs with them. */
     public record GuardLimits(int heapLimitMb, int nodeLimit, int maxSessionMinutes,
                               int checkIntervalSeconds, int minReloadIntervalSeconds) {}
 
     /** The same settings pointed at another page ({@code start} may pass a URL). */
     public KioskSettings withUrl(String nextUrl) {
-        return new KioskSettings(normalizeUrl(nextUrl), browserPath, heapLimitMb, nodeLimit, maxSessionMinutes,
-                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, autoLogin, extraArgs);
+        return new KioskSettings(normalizeUrl(nextUrl), heapLimitMb, nodeLimit, maxSessionMinutes,
+                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, autoLogin);
     }
 
     public GuardLimits limits() {
@@ -126,12 +121,6 @@ public record KioskSettings(
             throw new IllegalArgumentException(ERR_URL);
         }
         nextUrl = normalizeUrl(nextUrl);
-
-        // browserPath: null keeps the stored path (partial save); a blank is an explicit
-        // "back to auto-detect" (the panel sends '' when the user picks Auto — a keep-on-blank
-        // rule here would make the Auto choice silently revert to the stored path).
-        String nextBrowser = in.browserPath() == null ? browserPath : in.browserPath().trim();
-        String nextExtra = blankToEmpty(in.extraArgs(), extraArgs);
 
         LoginSettings current = autoLogin == null ? LoginSettings.DISABLED : autoLogin;
         boolean enabled = in.autoLoginEnabled() != null ? in.autoLoginEnabled() : current.enabled();
@@ -161,15 +150,13 @@ public record KioskSettings(
 
         return new KioskSettings(
                 nextUrl,
-                nextBrowser,
                 clamp(in.heapLimitMb(), heapLimitMb, 128, 8192),
                 clamp(in.nodeLimit(), nodeLimit, 10_000, 5_000_000),
                 clamp(in.maxSessionMinutes(), maxSessionMinutes, 0, 10_080),
                 clamp(in.checkIntervalSeconds(), checkIntervalSeconds, 5, 600),
                 clamp(in.minReloadIntervalSeconds(), minReloadIntervalSeconds, 10, 3600),
                 in.autoRelaunch() != null ? in.autoRelaunch() : autoRelaunch,
-                nextLogin,
-                nextExtra);
+                nextLogin);
     }
 
     /** The contract-facing view: identical, minus the password (replaced by {@code hasPassword}). */
@@ -184,42 +171,14 @@ public record KioskSettings(
                 emptyToNull(login.submitSelector()),
                 login.loginPattern().pattern());
         return new KioskConfig(
-                url, emptyToNull(browserPath), heapLimitMb, nodeLimit, maxSessionMinutes,
-                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, loginConfig,
-                emptyToNull(extraArgs));
-    }
-
-    /** Extra browser arguments, tokenized (whitespace separated, double quotes group words). */
-    public List<String> extraArgsList() {
-        List<String> out = new ArrayList<>();
-        if (extraArgs == null) {
-            return out;
-        }
-        boolean quoted = false;
-        StringBuilder current = new StringBuilder();
-        for (int i = 0; i < extraArgs.length(); i++) {
-            char c = extraArgs.charAt(i);
-            if (c == '"') {
-                quoted = !quoted;
-            } else if (!quoted && Character.isWhitespace(c)) {
-                if (current.length() > 0) {
-                    out.add(current.toString());
-                    current.setLength(0);
-                }
-            } else {
-                current.append(c);
-            }
-        }
-        if (current.length() > 0) {
-            out.add(current.toString());
-        }
-        return out;
+                url, heapLimitMb, nodeLimit, maxSessionMinutes,
+                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, loginConfig);
     }
 
     /**
      * Accepts only absolute http(s) URLs. Non-ASCII characters and spaces in the path, query or
      * fragment are percent-encoded (dashboard URLs routinely carry unencoded Chinese parameters),
-     * so the browser receives a well-formed ASCII URL.
+     * so the shell receives a well-formed ASCII URL.
      */
     static String normalizeUrl(String raw) {
         java.util.regex.Matcher m = HTTP_URL.matcher(raw.trim());

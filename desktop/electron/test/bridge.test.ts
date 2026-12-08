@@ -16,18 +16,26 @@ async function freePort(): Promise<number> {
 
 // We test the bridge as a real HTTP round-trip: start the listener, then fetch.
 const handleBrowserOp = vi.fn()
+const handleKioskOp = vi.fn()
+const kioskCloseAll = vi.fn()
 vi.mock('../src/browser/handlers', () => ({ handleBrowserOp: (...a: unknown[]) => handleBrowserOp(...a) }))
 vi.mock('../src/browser/session', () => ({ BrowserSession: class {
   ensureWindow() { return {} }
   describe() { return { open: true, url: '', title: '' } }
   close() {}
 } }))
+// The kiosk subsystem owns real BrowserWindows (fullscreen kiosks!) — keep the HTTP-level
+// bridge tests hermetic with a manager double.
+vi.mock('../src/kiosk/kiosk-ipc', () => ({ handleKioskOp: (...a: unknown[]) => handleKioskOp(...a) }))
+vi.mock('../src/kiosk/kiosk-manager', () => ({ KioskManager: class {
+  closeAll = kioskCloseAll
+} }))
 
 const { startBrowserBridge } = await import('../src/browser/bridge')
 
 describe('startBrowserBridge', () => {
   let bridge: { port: number; token: string; close: () => void } | null = null
-  beforeEach(() => { handleBrowserOp.mockReset() })
+  beforeEach(() => { handleBrowserOp.mockReset(); handleKioskOp.mockReset(); kioskCloseAll.mockReset() })
   afterEach(() => { bridge?.close(); bridge = null })
 
   it('rejects requests with no/wrong token', async () => {
@@ -86,6 +94,29 @@ describe('startBrowserBridge', () => {
       headers: { 'X-Browser-Token': bridge.token },
     })
     expect(res.status).toBe(404)
+  })
+
+  it('routes kiosk_* ops to the kiosk dispatcher and closes kiosks with the bridge', async () => {
+    bridge = await startBrowserBridge({} as never)
+    handleKioskOp.mockResolvedValue({ success: true, state: 'stopped', summary: 'kiosk wall-1 is not open' })
+    const res = await fetch(`http://127.0.0.1:${bridge!.port}/invoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Browser-Token': bridge!.token },
+      body: JSON.stringify({ method: 'kiosk_status', params: { id: 'wall-1' } }),
+    })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.success).toBe(true)
+    expect(handleKioskOp).toHaveBeenCalledTimes(1)
+    // First argument is the bridge-owned manager instance; the envelope flows through.
+    expect(String(handleKioskOp.mock.calls[0][1])).toBe('kiosk_status')
+    expect(handleKioskOp.mock.calls[0][2]).toEqual({ id: 'wall-1' })
+    // A kiosk op must not reach the browser dispatcher.
+    expect(handleBrowserOp).not.toHaveBeenCalled()
+    // Bridge close (app quit / teardownShell path) tears the kiosks down.
+    bridge!.close()
+    bridge = null
+    expect(kioskCloseAll).toHaveBeenCalledTimes(1)
   })
 
   it('honours a pinned port and token from opts', async () => {

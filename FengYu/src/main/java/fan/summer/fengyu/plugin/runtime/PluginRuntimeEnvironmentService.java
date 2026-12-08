@@ -26,36 +26,48 @@ public class PluginRuntimeEnvironmentService {
     private final Path dataRoot;
     private final java.util.function.Supplier<String> logLevel;
     private final PluginDbProvisioningStore provisioningStore;
+    /** Null in test constructors: the kiosk credential is then simply not injected. */
+    private final fan.summer.fengyu.plugin.kiosk.PluginKioskCredentialService kioskCredentials;
 
     /** Test-only constructor used by older tests; store defaults to null. */
     public PluginRuntimeEnvironmentService(DataSourceConfigService dataSources,
             @Value("${fengyu.plugins.data-directory:}") String dataRoot) {
-        this(dataSources, dataRoot, () -> LoggingLevelService.DEFAULT_LEVEL, null);
+        this(dataSources, dataRoot, () -> LoggingLevelService.DEFAULT_LEVEL, null, null);
     }
 
     /** Spring production constructor — injects the mandatory provisioning store. */
     @Autowired
     public PluginRuntimeEnvironmentService(DataSourceConfigService dataSources,
             @Value("${fengyu.plugins.data-directory:}") String dataRoot,
-            LoggingLevelService logging, PluginDbProvisioningStore provisioningStore) {
-        this(dataSources, dataRoot, logging::currentLevel, provisioningStore);
+            LoggingLevelService logging, PluginDbProvisioningStore provisioningStore,
+            fan.summer.fengyu.plugin.kiosk.PluginKioskCredentialService kioskCredentials) {
+        this(dataSources, dataRoot, logging::currentLevel, provisioningStore, kioskCredentials);
     }
 
     /** Test constructor that supplies an explicit store. */
     public PluginRuntimeEnvironmentService(DataSourceConfigService dataSources, String dataRoot,
             PluginDbProvisioningStore store) {
-        this(dataSources, dataRoot, () -> LoggingLevelService.DEFAULT_LEVEL, store);
+        this(dataSources, dataRoot, () -> LoggingLevelService.DEFAULT_LEVEL, store, null);
+    }
+
+    /** Test constructor that supplies the kiosk credential service (see plugin.kiosk). */
+    public PluginRuntimeEnvironmentService(DataSourceConfigService dataSources, String dataRoot,
+            PluginDbProvisioningStore store,
+            fan.summer.fengyu.plugin.kiosk.PluginKioskCredentialService kioskCredentials) {
+        this(dataSources, dataRoot, () -> LoggingLevelService.DEFAULT_LEVEL, store, kioskCredentials);
     }
 
     private PluginRuntimeEnvironmentService(DataSourceConfigService dataSources,
             String dataRoot, java.util.function.Supplier<String> logLevel,
-            PluginDbProvisioningStore provisioningStore) {
+            PluginDbProvisioningStore provisioningStore,
+            fan.summer.fengyu.plugin.kiosk.PluginKioskCredentialService kioskCredentials) {
         this.dataSources = dataSources;
         this.dataRoot = dataRoot == null || dataRoot.isBlank()
                 ? RuntimePaths.pluginDataDirectory(RuntimePaths.root())
                 : Path.of(dataRoot).toAbsolutePath().normalize();
         this.logLevel = logLevel;
         this.provisioningStore = provisioningStore;
+        this.kioskCredentials = kioskCredentials;
     }
 
     public Map<String, String> environmentFor(PluginManifest manifest) {
@@ -71,6 +83,21 @@ public class PluginRuntimeEnvironmentService {
             throw new IllegalStateException("Cannot create plugin data directory", e);
         }
         environment.put(PluginWorkerProtocol.PLUGIN_DATA_DIR_ENV, pluginData.toString());
+
+        // Kiosk broker access (plugin.kiosk): a per-plugin scoped credential + loopback endpoint
+        // injected into EVERY worker, BEFORE the permission branches below. The credential
+        // authorizes only this plugin id's calls to POST /api/plugin-runtime/{id}/kiosk — the
+        // kiosk broker still forces the kiosk id to the plugin id, and the OS sandbox separately
+        // gates whether the worker can reach the loopback endpoint at all. Neither value is the
+        // app launch token nor the Electron bridge token, which must not cross the worker
+        // boundary. SensitiveValueRedactor already treats *_TOKEN env values as redactable at
+        // worker output boundaries.
+        if (kioskCredentials != null) {
+            environment.put(fan.summer.fengyu.plugin.kiosk.PluginKioskProtocol.TOKEN_ENV,
+                    kioskCredentials.credentialFor(manifest.id()));
+            environment.put(fan.summer.fengyu.plugin.kiosk.PluginKioskProtocol.ENDPOINT_ENV,
+                    kioskCredentials.endpointFor(manifest.id()));
+        }
 
         if (manifest.permissions() == null || !manifest.permissions().contains("database")) {
             return Map.copyOf(environment);

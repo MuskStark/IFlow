@@ -16,29 +16,22 @@
   <artifactId>plugin-webkiosk</artifactId>
 
   <name>FengYu Plugin — Web Kiosk</name>
-  <description>Official Web Kiosk plugin (headless worker): opens a web page in a locked
-    fullscreen Chromium window with a persistent login profile, a memory guard that reloads
-    leaking dashboard pages before the tab heap is exhausted, and a relaunch watchdog.</description>
+  <description>Official Web Kiosk plugin (headless worker): a thin typed proxy that remote-controls
+    the kiosk window owned by the iFlow desktop shell — fullscreen page with a persistent login
+    profile, a memory guard, a relaunch watchdog and automatic login. The shell owns the window;
+    this worker only forwards panel calls to the backend broker.</description>
 
   <dependencies>
     <dependency><groupId>fan.summer.fengyu.sdk</groupId><artifactId>fengyu-plugin-sdk</artifactId></dependency>
 
-    <!-- Settings persistence + DevTools protocol frames. The CDP transport itself is the JDK's
-         built-in java.net.http.WebSocket — no third-party WebSocket client. -->
+    <!-- Settings persistence + broker JSON frames. Both use the JDK built-in HTTP client and
+         Gson — no browser, no DevTools protocol, no third-party WebSocket client. -->
     <dependency><groupId>com.google.code.gson</groupId><artifactId>gson</artifactId></dependency>
 
     <dependency>
       <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
     </dependency>
 
-    <!-- Loopback TCP JSON-RPC dev server (PluginDevMain). Test-scoped so the devkit never
-         ships inside the shaded worker JAR; only used when debugging handlers in an IDE. -->
-    <dependency>
-      <groupId>fan.summer.fengyu.sdk</groupId>
-      <artifactId>fengyu-plugin-devkit</artifactId>
-      <version>${fengyu.plugin.sdk.version}</version>
-      <scope>test</scope>
-    </dependency>
   </dependencies>
 
   <build>

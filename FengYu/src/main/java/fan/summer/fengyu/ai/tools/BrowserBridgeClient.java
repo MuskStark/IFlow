@@ -22,8 +22,12 @@ import java.util.Map;
  *
  * <p>One instance per {@link BrowserTool}; constructed with the bridge port + token that
  * Electron injects as env ({@code FENGYU_BROWSER_BRIDGE_PORT/TOKEN}).
+ *
+ * <p>Public so other host-side brokers can reuse the same transport — the plugin kiosk
+ * broker ({@code fan.summer.fengyu.plugin.kiosk}) forwards the fixed {@code kiosk_*} op
+ * family through this client. The bridge token never leaves the backend process either way.
  */
-final class BrowserBridgeClient {
+public final class BrowserBridgeClient {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ExecutorService COMPLETIONS = Executors.newThreadPerTaskExecutor(
@@ -36,13 +40,13 @@ final class BrowserBridgeClient {
     private final int port;
     private final String token;
 
-    BrowserBridgeClient(int port, String token) {
+    public BrowserBridgeClient(int port, String token) {
         this.port = port;
         this.token = token;
     }
 
     /** Factory used by BrowserTool: reads the bridge address from process env. */
-    static BrowserBridgeClient fromEnv() {
+    public static BrowserBridgeClient fromEnv() {
         String portStr = System.getenv("FENGYU_BROWSER_BRIDGE_PORT");
         int port = portStr == null || portStr.isBlank() ? 0 : Integer.parseInt(portStr);
         String token = System.getenv("FENGYU_BROWSER_BRIDGE_TOKEN");
@@ -54,11 +58,24 @@ final class BrowserBridgeClient {
     }
 
     /**
+     * Like {@link #fromEnv()} but returns {@code null} instead of throwing when the bridge env is
+     * absent — the backend was started without the Electron shell (non-desktop), so callers enter
+     * their own degraded mode instead of failing construction.
+     */
+    public static BrowserBridgeClient fromEnvOrNull() {
+        try {
+            return fromEnv();
+        } catch (IllegalStateException envMissing) {
+            return null;
+        }
+    }
+
+    /**
      * Invoke a browser operation. Returns the parsed envelope from Electron.
      * @throws BrowserBridgeUnavailableException on connect/timeout/non-200/parse failure
      */
     @SuppressWarnings("unchecked")
-    Map<String, Object> invoke(String method, Map<String, Object> params, int timeoutSeconds) {
+    public Map<String, Object> invoke(String method, Map<String, Object> params, int timeoutSeconds) {
         CompletableFuture<Map<String, Object>> pending = invokeAsync(method, params, timeoutSeconds);
         try {
             return pending.get();
@@ -80,7 +97,7 @@ final class BrowserBridgeClient {
      * run asynchronously, with JSON work dispatched onto virtual threads.
      */
     @SuppressWarnings("unchecked")
-    CompletableFuture<Map<String, Object>> invokeAsync(
+    public CompletableFuture<Map<String, Object>> invokeAsync(
             String method, Map<String, Object> params, int timeoutSeconds) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("method", method);

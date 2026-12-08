@@ -1,8 +1,6 @@
 package fan.summer.fengyu.plugin.webkiosk;
 
 import fan.summer.fengyu.sdk.PluginMessages;
-import fan.summer.webkiosk.contract.WebKioskContract.BrowserInfo;
-import fan.summer.webkiosk.contract.WebKioskContract.DetectOutput;
 import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadOutput;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
@@ -12,49 +10,40 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 
 /**
- * Owns the single kiosk session and the saved settings. At most one kiosk runs per worker;
- * RPC threads reach it only through this class (all transitions are serialized on {@link #lock}).
+ * Owns the saved settings and forwards kiosk operations to the {@link KioskBroker}; the desktop
+ * shell owns the actual window, its login profile, the memory guard and the watchdog. At most one
+ * kiosk exists per plugin — its id is fixed, and the broker/shell are the source of truth for the
+ * runtime state, so there is no local session object left to track.
  *
- * <p>Settings saved while the kiosk runs take effect immediately for the guard thresholds and on
- * the next launch for everything else (URL, browser, extra arguments).
+ * <p>Failure mapping. A broker answer meaning "no desktop shell attached to this backend" becomes
+ * the localized {@code bk.err.desktopUnavailable} message key (the handlers turn it into a typed
+ * {@code INVALID_ARGUMENT} error); any other broker failure is recorded and reported inside the
+ * returned status — a long-lived display treats "could not start" as a state, not an exception.
  */
 public final class KioskManager {
 
     private static final Logger log = LoggerFactory.getLogger(KioskManager.class);
 
-    public static final String LOGGED_IN = "logged-in";
-    public static final String LOGIN_PAGE = "login-page";
-    public static final String UNKNOWN = "unknown";
+    /** The single kiosk this plugin controls. */
+    public static final String KIOSK_ID = "fan.summer.webkiosk";
 
     private final Object lock = new Object();
     private final SettingsStore store;
-    private final Path dataDir;
-    private final Path profileDir;
-    private final Path stateFile;
+    private final KioskBroker broker;
     private final PluginMessages msgs;
-    /** Volatile so status() can snapshot the current pair off-lock while reload runs. */
+    /** Volatile so status() can read the saved settings while another call mutates them. */
     private volatile KioskSettings settings;
-    private volatile KioskSession session;
-    /** Volatile: status() reads it off-lock while start() writes it under the manager lock. */
-    private volatile String lastLaunchError;
+    /** Last broker failure message (already payload-free); shown by the next status. */
+    private volatile String lastBrokerError;
 
-    public KioskManager(Path dataDir, PluginMessages msgs) {
-        this.dataDir = dataDir;
-        this.profileDir = dataDir.resolve("browser-profile");
-        this.stateFile = dataDir.resolve("kiosk-state.json");
+    public KioskManager(Path dataDir, PluginMessages msgs, KioskBroker broker) {
         this.store = new SettingsStore(dataDir.resolve("settings.json"));
         this.msgs = msgs;
+        this.broker = broker;
         this.settings = store.load();
-    }
-
-    /** The plugin's private directory (browser profile + settings live under it). */
-    public Path dataDir() {
-        return dataDir;
     }
 
     public KioskConfig getSettings() {
@@ -64,7 +53,8 @@ public final class KioskManager {
     }
 
     /**
-     * Validates and persists the settings. Thresholds of a running kiosk are pushed to it live.
+     * Validates and persists the settings. They reach the shell with the next {@code kiosk_open}
+     * (i.e. the next start of the kiosk window).
      *
      * @throws IllegalArgumentException with a {@code bk.err.*} message key when the input is invalid
      */
@@ -74,19 +64,11 @@ public final class KioskManager {
             next = settings.apply(input);
             store.save(next);
             settings = next;
-            if (session != null) {
-                session.updateSettings(next);
-            }
         }
         return next.toConfig();
     }
 
-    public DetectOutput detect() {
-        List<BrowserInfo> browsers = BrowserResolver.detect().stream().map(BrowserResolver.Candidate::toInfo).toList();
-        return new DetectOutput(true, msgs.format("bk.browsersFound", browsers.size()), browsers);
-    }
-
-    /** Launches the kiosk. A launch failure is reported in the returned status, not thrown. */
+    /** Opens the kiosk window. A launch failure is reported in the returned status, not thrown. */
     public StatusOutput start(StartInput input) throws IOException {
         synchronized (lock) {
             if (input != null && input.url() != null && !input.url().isBlank()) {
@@ -94,70 +76,83 @@ public final class KioskManager {
                 store.save(next);
                 settings = next;
             }
-            if (session != null && session.state() == KioskSession.State.RUNNING) {
-                session.updateSettings(settings);
-                return status(msgs.get("bk.alreadyRunning"));
-            }
-            if (session != null) {
-                session.close();
-                session = null;
-            }
             if (settings.url() == null || settings.url().isBlank()) {
                 throw new IllegalArgumentException(KioskSettings.ERR_URL);
             }
             try {
-                Files.createDirectories(dataDir);
-                BrowserResolver.Candidate browser = BrowserResolver.resolve(settings.browserPath());
-                KioskSession created = new KioskSession(settings, browser, profileDir, stateFile);
-                try {
-                    created.start();
-                } catch (Exception launchFailure) {
-                    created.close();
-                    throw launchFailure;
+                KioskRuntime runtime = broker.open(openRequest(settings));
+                lastBrokerError = null;
+                return status(runtime, msgs.get("bk.started"));
+            } catch (KioskBrokerException failure) {
+                if (failure.desktopUnavailable()) {
+                    throw new IllegalArgumentException(KioskSettings.ERR_DESKTOP_UNAVAILABLE);
                 }
-                session = created;
-                lastLaunchError = null;
-                return status(msgs.get("bk.started"));
-            } catch (Exception launchFailure) {
-                if (launchFailure instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-                lastLaunchError = describe(launchFailure);
-                log.warn("kiosk launch failed: {}", lastLaunchError);
-                return status(msgs.get("bk.launchFailed"));
+                lastBrokerError = describe(failure);
+                log.warn("kiosk open failed: {}", lastBrokerError);
+                return status(null, msgs.get("bk.launchFailed"));
             }
         }
     }
 
+    /** Closes the kiosk window. The login profile stays with the shell for the next start. */
     public StatusOutput stop() {
         synchronized (lock) {
-            if (session == null) {
-                return status(msgs.get("bk.notRunning"));
+            try {
+                broker.close(KIOSK_ID);
+                lastBrokerError = null;
+                return status(null, msgs.get("bk.stopped"));
+            } catch (KioskBrokerException failure) {
+                if (failure.desktopUnavailable()) {
+                    // Nothing the shell could close; report the plain stopped state.
+                    return status(null, msgs.get("bk.notRunning"));
+                }
+                lastBrokerError = describe(failure);
+                log.warn("kiosk close failed: {}", lastBrokerError);
+                return status(null, msgs.get("bk.failed"));
             }
-            session.close();
-            session = null;
-            return status(msgs.get("bk.stopped"));
         }
     }
 
     public StatusOutput status() {
-        return status(null);
+        return status(null, null);
     }
 
-    private StatusOutput status(String summaryOverride) {
-        KioskSession.Sample sample = session == null ? null : session.sample();
-        boolean running = sample != null && sample.state() == KioskSession.State.RUNNING;
-        boolean failed = sample != null && sample.state() == KioskSession.State.ERROR;
-        String state = running ? "running" : failed ? "error" : "stopped";
-        String error = sample != null && sample.lastError() != null ? sample.lastError() : lastLaunchError;
-        long uptime = running ? Math.max(0, (System.currentTimeMillis() - sample.launchedAtMs()) / 1000) : 0;
+    /**
+     * Merges the broker's {@code kiosk_status} with the locally saved settings. When the broker
+     * itself is unreachable the kiosk is reported stopped, with the reason in {@code lastError}.
+     */
+    private StatusOutput status(KioskRuntime runtime, String summaryOverride) {
+        KioskRuntime rt = runtime;
+        String brokerFailure = null;
+        if (runtime == null) {
+            try {
+                rt = broker.status(KIOSK_ID);
+            } catch (KioskBrokerException failure) {
+                rt = null;
+                brokerFailure = failure.desktopUnavailable()
+                        ? msgs.get(KioskSettings.ERR_DESKTOP_UNAVAILABLE)
+                        : describe(failure);
+            }
+        }
+
+        String state = rt == null ? KioskRuntime.STATE_STOPPED : rt.state();
+        boolean running = KioskRuntime.STATE_RUNNING.equals(state);
+        String error = rt == null || rt.lastError() == null ? null : rt.lastError();
+        if (brokerFailure != null) {
+            error = brokerFailure;
+        } else {
+            String remembered = lastBrokerError;
+            if (error == null && remembered != null) {
+                error = remembered;
+            }
+        }
         String summary;
         if (summaryOverride != null) {
             summary = summaryOverride;
         } else if (running) {
             summary = msgs.get("bk.running");
-        } else if (failed) {
-            summary = msgs.get("bk.failed");
+        } else if (KioskRuntime.STATE_RESTARTING.equals(state)) {
+            summary = msgs.get("bk.restarting");
         } else {
             summary = msgs.get("bk.stoppedState");
         }
@@ -166,54 +161,72 @@ public final class KioskManager {
                 summary,
                 running,
                 state,
-                sample == null ? null : emptyToNull(sample.url()),
-                sample == null ? null : emptyToNull(sample.title()),
-                sample == null ? null : emptyToNull(sample.browserPath()),
-                sample == null ? 0 : sample.heapUsedMb(),
-                sample == null ? 0 : sample.heapSizeLimitMb(),
-                sample == null ? 0 : (int) sample.nodes(),
-                uptime,
-                sample == null ? 0 : sample.reloadCount(),
-                sample == null ? null : emptyToNull(sample.lastReloadReason()),
-                sample == null ? null : emptyToNull(sample.lastReloadAt()),
-                sample == null ? UNKNOWN : sample.loggedIn(),
-                emptyToNull(error),
+                rt == null ? null : rt.url(),
+                rt == null ? null : rt.title(),
+                rt == null ? KioskRuntime.LOGGED_IN_UNKNOWN : loggedIn(rt.loggedIn()),
+                rt == null ? 0 : rt.heapUsedMb(),
+                (int) (rt == null ? 0L : rt.nodes()),
+                rt == null ? 0 : rt.reloadCount(),
+                rt == null ? null : rt.lastReloadReason(),
+                error,
                 settings.toConfig());
     }
 
     /**
-     * Issues a reload. The blocking part runs on the session side without its lock (and this
-     * method holds the manager lock only to grab the session), so status and stop answer
-     * immediately while the page reloads.
+     * Issues a reload through the broker. A reload failure is reported as
+     * {@code success=false} plus a localized summary, never as a thrown error.
      */
     public ReloadOutput reload(String reason) {
-        KioskSession current;
-        synchronized (lock) {
-            current = session;
-        }
-        if (current == null || !current.reloadNow(reason == null || reason.isBlank()
-                ? KioskSession.REASON_MANUAL : reason.trim())) {
-            return new ReloadOutput(false, msgs.get("bk.reloadNoop"), 0);
-        }
-        return new ReloadOutput(true, msgs.get("bk.reloaded"), current.sample().reloadCount());
-    }
-
-    /** Worker shutdown: closes the kiosk so no browser is left orphaned without its guard. */
-    public void shutdown() {
-        synchronized (lock) {
-            if (session != null) {
-                session.close();
-                session = null;
+        String effectiveReason = reason == null || reason.isBlank() ? "manual" : reason.trim();
+        try {
+            KioskRuntime rt = broker.reload(KIOSK_ID, effectiveReason);
+            lastBrokerError = null;
+            return new ReloadOutput(true, msgs.get("bk.reloaded"), rt == null ? 0 : rt.reloadCount());
+        } catch (KioskBrokerException failure) {
+            if (failure.desktopUnavailable()) {
+                return new ReloadOutput(false, msgs.get("bk.reloadNoop"), 0);
             }
+            lastBrokerError = describe(failure);
+            log.warn("kiosk reload failed: {}", lastBrokerError);
+            return new ReloadOutput(false, msgs.get("bk.reloadFailed"), 0);
         }
     }
 
+    /** Maps the {@code kiosk_open} request from the saved settings. */
+    private OpenRequest openRequest(KioskSettings settings) {
+        KioskSettings.GuardLimits limits = settings.limits();
+        OpenRequest.Login login = null;
+        KioskSettings.LoginSettings autoLogin = settings.autoLogin();
+        if (autoLogin != null && autoLogin.hasCredentials()) {
+            login = new OpenRequest.Login(
+                    true,
+                    autoLogin.username(),
+                    autoLogin.password(),
+                    autoLogin.userSelector(),
+                    autoLogin.passwordSelector(),
+                    autoLogin.submitSelector(),
+                    autoLogin.loginPattern().pattern());
+        }
+        return new OpenRequest(
+                KIOSK_ID,
+                settings.url(),
+                new OpenRequest.Limits(limits.heapLimitMb(), limits.nodeLimit(), limits.maxSessionMinutes(),
+                        limits.checkIntervalSeconds(), limits.minReloadIntervalSeconds()),
+                settings.autoRelaunch(),
+                login);
+    }
+
+    /** Normalizes whatever login state the shell reports onto the fixed yes/no/unknown vocabulary. */
+    private static String loggedIn(String reported) {
+        if (KioskRuntime.LOGGED_IN_YES.equals(reported) || KioskRuntime.LOGGED_IN_NO.equals(reported)) {
+            return reported;
+        }
+        return KioskRuntime.LOGGED_IN_UNKNOWN;
+    }
+
+    /** Broker/transport facts only — never a request payload, so no credential can leak here. */
     private static String describe(Throwable failure) {
         String message = failure.getMessage();
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
-    }
-
-    private static String emptyToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }

@@ -24,8 +24,8 @@ class SettingsStoreTest {
         SettingsStore store = new SettingsStore(tmp.resolve("settings.json"));
         KioskSettings saved = KioskSettings.defaults()
                 .apply(new fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput(
-                        "https://dash.example.com/screen", "/usr/bin/google-chrome", 2048, 300_000, 120, 20, 90, false,
-                        true, "alice", "pw", false, "#u", "#p", "#s", "/login", "--window-position=0,0"));
+                        "https://dash.example.com/screen", 2048, 300_000, 120, 20, 90, false,
+                        true, "alice", "pw", false, "#u", "#p", "#s", "/login"));
 
         store.save(saved);
         KioskSettings loaded = store.load();
@@ -58,6 +58,24 @@ class SettingsStoreTest {
     }
 
     @Test
+    void fieldsRemovedInThisVersionAreIgnoredWhenLoadingAnOlderFile() throws IOException {
+        // A 4.0.x file that still carries the removed browserPath/extraArgs settings loads
+        // cleanly: Gson drops the unknown members and everything else survives.
+        Path file = tmp.resolve("settings.json");
+        Files.writeString(file, "{\"url\":\"https://a.example/\",\"browserPath\":\"/usr/bin/chrome\","
+                + "\"extraArgs\":\"--disable-gpu\",\"heapLimitMb\":2048,\"autoRelaunch\":true,"
+                + "\"autoLogin\":{\"enabled\":false,\"username\":\"\",\"password\":\"\",\"userSelector\":\"\","
+                + "\"passwordSelector\":\"\",\"submitSelector\":\"\",\"loginUrlPattern\":\"login\"}}");
+
+        KioskSettings loaded = new SettingsStore(file).load();
+
+        assertEquals("https://a.example/", loaded.url());
+        assertEquals(2048, loaded.heapLimitMb());
+        assertFalse(loaded.toString().contains("chrome"), "the removed browserPath must not survive");
+        assertFalse(loaded.toString().contains("disable-gpu"), "the removed extraArgs must not survive");
+    }
+
+    @Test
     void settingsFileIsOwnerOnlyWherePosixApplies() throws IOException {
         Path file = tmp.resolve("settings.json");
         new SettingsStore(file).save(KioskSettings.defaults());
@@ -75,8 +93,8 @@ class SettingsStoreTest {
         Path file = tmp.resolve("settings.json");
         SettingsStore store = new SettingsStore(file);
         store.save(KioskSettings.defaults());
-        KioskSettings changed = new KioskSettings("https://other.example/screen", "", 2048, 300_000,
-                120, 20, 90, false, KioskSettings.LoginSettings.DISABLED, "");
+        KioskSettings changed = new KioskSettings("https://other.example/screen", 2048, 300_000,
+                120, 20, 90, false, KioskSettings.LoginSettings.DISABLED);
 
         store.save(changed);
 

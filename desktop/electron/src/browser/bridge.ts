@@ -4,6 +4,8 @@ import { genToken } from '../util/token'
 import type { BrowserSession } from './session'
 import { handleBrowserOp } from './handlers'
 import { BrowserSessionHub } from './session-hub'
+import { KioskManager } from '../kiosk/kiosk-manager'
+import { handleKioskOp } from '../kiosk/kiosk-ipc'
 
 export interface BrowserBridge {
   port: number
@@ -37,6 +39,9 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
     // by a different operation. Keep the queue alive after an individual failure.
     let operationTail: Promise<void> = Promise.resolve()
     const sessions = new BrowserSessionHub(session)
+    // Kiosk windows (webkiosk plugin dashboard screens) ride the same bridge and queue;
+    // their teardown is tied to the bridge so app quit / teardownShell destroys them.
+    const kiosks = new KioskManager()
     const server: Server = createServer((req, res) => {
       // CORS not needed (loopback only). Keep handlers tiny.
       // Same rebinding firewall as the backend's TokenAuthFilter: a website that rebinds its
@@ -62,6 +67,9 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
           const safeParams = params && typeof params === 'object' ? params as Record<string, unknown> : {}
           const operation = operationTail.then(async () => {
             const op = String(method)
+            if (op === 'kiosk_open' || op === 'kiosk_close' || op === 'kiosk_status' || op === 'kiosk_reload') {
+              return handleKioskOp(kiosks, op, safeParams)
+            }
             if (op === 'browser_contexts') return sessions.listContexts(safeParams)
             if (op === 'browser_new_context') return sessions.newContext(safeParams)
             if (op === 'browser_select_context') return sessions.selectContext(safeParams)
@@ -91,7 +99,7 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
     server.listen(listenPort, '127.0.0.1', () => {
       const addr = server.address()
       if (addr && typeof addr === 'object') {
-        resolve({ port: addr.port, token, close: () => { server.close(); sessions.closeAll() } })
+        resolve({ port: addr.port, token, close: () => { server.close(); sessions.closeAll(); kiosks.closeAll() } })
       } else {
         reject(new Error('failed to bind browser bridge'))
       }

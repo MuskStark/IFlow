@@ -4,8 +4,6 @@ import fan.summer.fengyu.sdk.PluginMessages;
 import fan.summer.fengyu.sdk.RpcContext;
 import fan.summer.fengyu.sdk.RpcError;
 import fan.summer.fengyu.sdk.RpcException;
-import fan.summer.webkiosk.contract.WebKioskContract.DetectInput;
-import fan.summer.webkiosk.contract.WebKioskContract.DetectOutput;
 import fan.summer.webkiosk.contract.WebKioskContract.GetSettingsInput;
 import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadInput;
@@ -24,18 +22,27 @@ import java.nio.file.Path;
  * {@link KioskManager} and turns domain failures into protocol responses: an invalid settings
  * request becomes a localized {@code INVALID_ARGUMENT} error, and a launch failure is reported in
  * the returned status (the display is a long-lived thing, "could not start" is a state, not an
- * exception).
+ * exception). The one deliberate exception is the desktop-shell-missing case: without the iFlow
+ * desktop app there is no window to open at all, so {@code start} raises the same localized,
+ * typed {@code INVALID_ARGUMENT} error.
  *
- * <p>Nothing here ever logs the input: {@link SaveSettingsInput} carries the login password.
+ * <p>Nothing here ever logs its input: {@link SaveSettingsInput} carries the login password, and
+ * the password leaves the worker only inside {@code kiosk_open}'s {@code login} object.
  */
 public final class WebKioskRpcHandlers {
 
     private final KioskManager manager;
     private final PluginMessages msgs;
 
+    /** Production constructor: settings under {@code dataDir}, broker from the worker environment. */
     public WebKioskRpcHandlers(Path dataDir) {
+        this(dataDir, HttpKioskBroker.fromEnvironment());
+    }
+
+    /** Injection point for tests (and any future transport swap): an explicit broker. */
+    public WebKioskRpcHandlers(Path dataDir, KioskBroker broker) {
         this.msgs = PluginMessages.forClassLoader(PluginMessages.DEFAULT_BASE_NAME, WebKioskRpcHandlers.class);
-        this.manager = new KioskManager(dataDir, msgs);
+        this.manager = new KioskManager(dataDir, msgs, broker);
     }
 
     public StatusOutput start(StartInput input, RpcContext ctx) throws IOException {
@@ -72,24 +79,10 @@ public final class WebKioskRpcHandlers {
         }
     }
 
-    public DetectOutput detectBrowsers(DetectInput input, RpcContext ctx) {
-        return manager.detect();
-    }
-
     /** KioskSettings raises message keys ({@code bk.err.*}); resolve them for the caller. */
     private RpcException invalidArgument(IllegalArgumentException invalid) {
         String message = invalid.getMessage();
         String text = message != null && message.startsWith("bk.") ? msgs.get(message) : String.valueOf(message);
         return new RpcException(RpcError.Code.INVALID_ARGUMENT, text);
-    }
-
-    /** Worker shutdown hook target: closes the kiosk without touching the saved profile. */
-    public void shutdown() {
-        manager.shutdown();
-    }
-
-    /** The data directory this worker persists into (settings + browser profile). */
-    public Path dataDir() {
-        return manager.dataDir();
     }
 }

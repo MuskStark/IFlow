@@ -2,22 +2,12 @@
 
 import type { FengYuClient, InvokeOptions } from '@infinia/plugin-sdk'
 
-export type DetectBrowsersInput = {}
-
-export type DetectBrowsersOutput = {
-  browsers: { name: string; path: string }[]
-  success: boolean
-  summary: string
-}
-
 export type GetSettingsInput = {}
 
 export type GetSettingsOutput = {
   autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }
   autoRelaunch: boolean
-  browserPath?: string | null
   checkIntervalSeconds: number
-  extraArgs?: string | null
   heapLimitMb: number
   maxSessionMinutes: number
   minReloadIntervalSeconds: number
@@ -38,10 +28,8 @@ export type ReloadOutput = {
 export type SaveSettingsInput = {
   autoLoginEnabled?: boolean
   autoRelaunch?: boolean
-  browserPath?: string
   checkIntervalSeconds?: number
   clearPassword?: boolean
-  extraArgs?: string
   heapLimitMb?: number
   loginPassword?: string
   loginUrlPattern?: string
@@ -58,9 +46,7 @@ export type SaveSettingsInput = {
 export type SaveSettingsOutput = {
   autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }
   autoRelaunch: boolean
-  browserPath?: string | null
   checkIntervalSeconds: number
-  extraArgs?: string | null
   heapLimitMb: number
   maxSessionMinutes: number
   minReloadIntervalSeconds: number
@@ -73,12 +59,9 @@ export type StartInput = {
 }
 
 export type StartOutput = {
-  browserPath?: string | null
-  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; browserPath?: string | null; checkIntervalSeconds: number; extraArgs?: string | null; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
-  heapSizeLimitMb: number
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
   heapUsedMb: number
   lastError?: string | null
-  lastReloadAt?: string | null
   lastReloadReason?: string | null
   loggedIn?: string
   nodes: number
@@ -88,19 +71,15 @@ export type StartOutput = {
   success: boolean
   summary: string
   title?: string | null
-  uptimeSeconds: number
   url?: string | null
 }
 
 export type StatusInput = {}
 
 export type StatusOutput = {
-  browserPath?: string | null
-  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; browserPath?: string | null; checkIntervalSeconds: number; extraArgs?: string | null; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
-  heapSizeLimitMb: number
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
   heapUsedMb: number
   lastError?: string | null
-  lastReloadAt?: string | null
   lastReloadReason?: string | null
   loggedIn?: string
   nodes: number
@@ -110,19 +89,15 @@ export type StatusOutput = {
   success: boolean
   summary: string
   title?: string | null
-  uptimeSeconds: number
   url?: string | null
 }
 
 export type StopInput = {}
 
 export type StopOutput = {
-  browserPath?: string | null
-  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; browserPath?: string | null; checkIntervalSeconds: number; extraArgs?: string | null; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
-  heapSizeLimitMb: number
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
   heapUsedMb: number
   lastError?: string | null
-  lastReloadAt?: string | null
   lastReloadReason?: string | null
   loggedIn?: string
   nodes: number
@@ -132,12 +107,10 @@ export type StopOutput = {
   success: boolean
   summary: string
   title?: string | null
-  uptimeSeconds: number
   url?: string | null
 }
 
 export interface PluginRpc {
-  detectBrowsers(input: DetectBrowsersInput, options?: InvokeOptions): Promise<DetectBrowsersOutput>
   getSettings(input: GetSettingsInput, options?: InvokeOptions): Promise<GetSettingsOutput>
   reload(input: ReloadInput, options?: InvokeOptions): Promise<ReloadOutput>
   saveSettings(input: SaveSettingsInput, options?: InvokeOptions): Promise<SaveSettingsOutput>
@@ -148,7 +121,6 @@ export interface PluginRpc {
 
 export function createPluginRpc(client: FengYuClient): PluginRpc {
   return {
-    detectBrowsers: (input, options) => client.invoke<DetectBrowsersOutput>('detectBrowsers', input, options),
     getSettings: (input, options) => client.invoke<GetSettingsOutput>('getSettings', input, options),
     reload: (input, options) => client.invoke<ReloadOutput>('reload', input, options),
     saveSettings: (input, options) => client.invoke<SaveSettingsOutput>('saveSettings', input, options),

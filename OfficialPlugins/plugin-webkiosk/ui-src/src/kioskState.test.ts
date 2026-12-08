@@ -3,24 +3,21 @@ import type { GetSettingsOutput } from './generated/fengyu-rpc'
 import {
   buildSavePayload,
   formFromSettings,
-  memoryLevel,
-  memoryPercent,
+  loginStateKey,
   reloadReasonKey,
-  resolveBrowserMode,
-  splitUptime,
+  usageLevel,
+  usagePercent,
   type KioskForm,
 } from './kioskState'
 
 const baseForm: KioskForm = {
   url: 'https://wall.example.test/dashboard',
-  browserPath: '',
   heapLimitMb: 1536,
   nodeLimit: 600000,
   maxSessionMinutes: 360,
   checkIntervalSeconds: 15,
   minReloadIntervalSeconds: 60,
   autoRelaunch: true,
-  extraArgs: '--disable-gpu',
   autoLoginEnabled: false,
   loginUsername: '',
   loginPassword: '',
@@ -34,14 +31,12 @@ const baseForm: KioskForm = {
 function settingsWithLogin(login: Partial<NonNullable<GetSettingsOutput['autoLogin']>>): GetSettingsOutput {
   return {
     url: 'https://wall.example.test/dashboard',
-    browserPath: null,
     heapLimitMb: 1536,
     nodeLimit: 600000,
     maxSessionMinutes: 360,
     checkIntervalSeconds: 15,
     minReloadIntervalSeconds: 60,
     autoRelaunch: true,
-    extraArgs: null,
     autoLogin: {
       enabled: false,
       hasPassword: false,
@@ -51,56 +46,24 @@ function settingsWithLogin(login: Partial<NonNullable<GetSettingsOutput['autoLog
   }
 }
 
-describe('memory level', () => {
+describe('usage level', () => {
   it('ranks ok below 70%, warning below 90%, error at or above 90%', () => {
-    expect(memoryLevel(500, 1536)).toBe('ok')
-    expect(memoryLevel(1076, 1536)).toBe('warning') // 1076/1536 ≈ 70.05%
-    expect(memoryLevel(1383, 1536)).toBe('error') // 1383/1536 ≈ 90.04%
-    expect(memoryLevel(2000, 1536)).toBe('error')
+    expect(usageLevel(500, 1536)).toBe('ok')
+    expect(usageLevel(1076, 1536)).toBe('warning') // 1076/1536 ≈ 70.05%
+    expect(usageLevel(1383, 1536)).toBe('error') // 1383/1536 ≈ 90.04%
+    expect(usageLevel(2000, 1536)).toBe('error')
   })
 
-  it('treats a missing or zero threshold/usage as ok', () => {
-    expect(memoryLevel(512, 0)).toBe('ok')
-    expect(memoryLevel(0, 1536)).toBe('ok')
+  it('treats a missing or zero limit/usage as ok', () => {
+    expect(usageLevel(512, 0)).toBe('ok')
+    expect(usageLevel(0, 1536)).toBe('ok')
   })
 
-  it('computes a clamped percentage of the threshold', () => {
-    expect(memoryPercent(768, 1536)).toBe(50)
-    expect(memoryPercent(3072, 1536)).toBe(100)
-    expect(memoryPercent(512, 0)).toBe(0)
-  })
-})
-
-describe('uptime splitting', () => {
-  it('splits seconds into whole units', () => {
-    expect(splitUptime(3661)).toEqual({ hours: 1, minutes: 1, seconds: 1 })
-    expect(splitUptime(125)).toEqual({ hours: 0, minutes: 2, seconds: 5 })
-    expect(splitUptime(59)).toEqual({ hours: 0, minutes: 0, seconds: 59 })
-  })
-
-  it('zeroes invalid input', () => {
-    expect(splitUptime(0)).toEqual({ hours: 0, minutes: 0, seconds: 0 })
-    expect(splitUptime(-5)).toEqual({ hours: 0, minutes: 0, seconds: 0 })
-    expect(splitUptime(Number.NaN)).toEqual({ hours: 0, minutes: 0, seconds: 0 })
-  })
-})
-
-describe('browser selection mode', () => {
-  const detected = ['/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-
-  it('selects auto when nothing is saved', () => {
-    expect(resolveBrowserMode('', detected)).toEqual({ mode: 'auto', matchedPath: null })
-    expect(resolveBrowserMode(null, detected)).toEqual({ mode: 'auto', matchedPath: null })
-  })
-
-  it('selects the saved path when it is a detected browser', () => {
-    expect(resolveBrowserMode(detected[1], detected))
-      .toEqual({ mode: 'saved', matchedPath: detected[1] })
-  })
-
-  it('falls back to custom when the saved path is not detected', () => {
-    expect(resolveBrowserMode('/opt/browser/custom', detected))
-      .toEqual({ mode: 'custom', matchedPath: null })
+  it('computes a clamped percentage of the limit', () => {
+    expect(usagePercent(768, 1536)).toBe(50)
+    expect(usagePercent(3072, 1536)).toBe(100)
+    expect(usagePercent(512, 0)).toBe(0)
+    expect(usagePercent(400000, 600000)).toBe(67)
   })
 })
 
@@ -116,9 +79,8 @@ describe('form copy', () => {
   it('fills plain fields from the config', () => {
     const form = formFromSettings(settingsWithLogin({}))
     expect(form.url).toBe('https://wall.example.test/dashboard')
-    expect(form.browserPath).toBe('')
     expect(form.heapLimitMb).toBe(1536)
-    expect(form.extraArgs).toBe('')
+    expect(form.nodeLimit).toBe(600000)
   })
 })
 
@@ -132,6 +94,8 @@ describe('save payload', () => {
     expect(Object.hasOwn(payload, 'clearPassword')).toBe(false)
     expect(Object.hasOwn(payload, 'userSelector')).toBe(false)
     expect(Object.hasOwn(payload, 'loginUrlPattern')).toBe(false)
+    expect(Object.hasOwn(payload, 'browserPath')).toBe(false)
+    expect(Object.hasOwn(payload, 'extraArgs')).toBe(false)
   })
 
   it('sends the password only when typed, clearPassword only when checked', () => {
@@ -180,17 +144,33 @@ describe('save payload', () => {
 })
 
 describe('reload reasons', () => {
-  it('maps every worker reason to an i18n key', () => {
+  it('maps every known shell reason to an i18n key', () => {
     expect(reloadReasonKey('heap')).toBe('wk.reason.heap')
     expect(reloadReasonKey('nodes')).toBe('wk.reason.nodes')
+    expect(reloadReasonKey('session')).toBe('wk.reason.age')
     expect(reloadReasonKey('age')).toBe('wk.reason.age')
     expect(reloadReasonKey('manual')).toBe('wk.reason.manual')
-    expect(reloadReasonKey('renderer-crashed')).toBe('wk.reason.rendererCrashed')
+    expect(reloadReasonKey('crash')).toBe('wk.reason.crash')
+    expect(reloadReasonKey('renderer-crashed')).toBe('wk.reason.crash')
   })
 
   it('leaves unknown and missing reasons raw', () => {
     expect(reloadReasonKey('something-new')).toBeNull()
     expect(reloadReasonKey(null)).toBeNull()
     expect(reloadReasonKey(undefined)).toBeNull()
+  })
+})
+
+describe('login state', () => {
+  it('maps the fixed yes/no/unknown vocabulary onto i18n keys', () => {
+    expect(loginStateKey('yes')).toBe('wk.login.in')
+    expect(loginStateKey('no')).toBe('wk.login.out')
+    expect(loginStateKey('unknown')).toBe('wk.login.unknown')
+  })
+
+  it('treats missing or foreign values as unknown', () => {
+    expect(loginStateKey(null)).toBe('wk.login.unknown')
+    expect(loginStateKey(undefined)).toBe('wk.login.unknown')
+    expect(loginStateKey('login-page')).toBe('wk.login.unknown')
   })
 })

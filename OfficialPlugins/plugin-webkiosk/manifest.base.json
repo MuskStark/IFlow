@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "id": "fan.summer.webkiosk",
   "name": "Web Kiosk",
-  "description": "Show a web system in a locked fullscreen window that keeps you signed in and reloads leaking dashboard pages before they run out of memory",
-  "version": "4.0.5",
+  "description": "Show a web system on an unattended fullscreen display of the iFlow desktop app: the app's own kiosk window keeps you signed in and reloads the page before it runs out of memory",
+  "version": "4.0.6",
   "engines": {
     "fengyu": ">=4.0.0-rc.2 <5.0.0"
   },
@@ -18,7 +18,9 @@
     "protocolVersion": 1,
     "callTimeoutSeconds": 60
   },
-  "permissions": ["network"],
+  "permissions": [
+    "network"
+  ],
   "homepage": "https://github.com/MuskStark/FengYu4.0",
   "official": true
 }

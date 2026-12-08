@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import {
   FyPageHeader,
   FyPluginPage,
@@ -15,11 +15,10 @@ import type { GetSettingsOutput, StatusOutput } from './generated/fengyu-rpc'
 import {
   buildSavePayload,
   formFromSettings,
-  memoryLevel,
-  memoryPercent,
+  loginStateKey,
   reloadReasonKey,
-  resolveBrowserMode,
-  splitUptime,
+  usageLevel,
+  usagePercent,
   type KioskForm,
 } from './kioskState'
 
@@ -37,15 +36,11 @@ const rpc = client ? createPluginRpc(client) : undefined
 
 const { notify } = useFengYuNotify(client)
 
-// Values of the browser select that do not map to a detected browser path.
-const BROWSER_AUTO = 'auto'
-const BROWSER_CUSTOM = '__custom__'
-
 const STATUS_POLL_MS = 3_000
 
 // --- platform (desktop app vs plain browser) ---------------------------------------------
 
-// The kiosk window opens on the backend machine, so browser-mode users get a notice.
+// The kiosk window is owned by the iFlow desktop shell, so browser-mode users get a notice.
 // Same mechanism as the Excel Splitter UI: read `platform` off the ready handshake.
 const platform = ref<Environment['platform'] | null>(null)
 
@@ -61,12 +56,13 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 let refreshing = false
 
 const running = computed(() => status.value?.running === true)
+const restarting = computed(() => status.value?.state === 'restarting')
 const configUrl = computed(() => status.value?.config?.url ?? '')
 
 const stateText = computed(() => {
   const state = status.value?.state
   if (state === 'running') return t('wk.state.running')
-  if (state === 'error') return t('wk.state.error')
+  if (state === 'restarting') return t('wk.state.restarting')
   if (state === 'stopped') return t('wk.state.stopped')
   return t('wk.state.unknown')
 })
@@ -74,7 +70,7 @@ const stateText = computed(() => {
 const stateTone = computed(() => {
   const state = status.value?.state
   if (state === 'running') return 'success'
-  if (state === 'error') return 'error'
+  if (state === 'restarting') return 'warning'
   return undefined
 })
 
@@ -82,26 +78,31 @@ const startDisabled = computed(() => running.value || configUrl.value.trim() ===
 
 const loginTone = computed(() => {
   const value = status.value?.loggedIn
-  if (value === 'logged-in') return 'success'
-  if (value === 'login-page') return 'warning'
+  if (value === 'yes') return 'success'
+  if (value === 'no') return 'warning'
   return undefined
 })
 
-const loginText = computed(() => {
-  const value = status.value?.loggedIn
-  if (value === 'logged-in') return t('wk.login.in')
-  if (value === 'login-page') return t('wk.login.page')
-  return t('wk.login.unknown')
-})
+const loginText = computed(() => t(loginStateKey(status.value?.loggedIn)))
 
-const stuckOnLogin = computed(() => status.value?.loggedIn === 'login-page')
+const notSignedIn = computed(() => status.value?.loggedIn === 'no')
 
 const heapLimitMb = computed(() => status.value?.config?.heapLimitMb ?? 0)
+const nodeLimit = computed(() => status.value?.config?.nodeLimit ?? 0)
 
-const memoryPct = computed(() => memoryPercent(status.value?.heapUsedMb ?? 0, heapLimitMb.value))
+const memoryPct = computed(() => usagePercent(status.value?.heapUsedMb ?? 0, heapLimitMb.value))
 
 const memoryTone = computed(() => {
-  const level = memoryLevel(status.value?.heapUsedMb ?? 0, heapLimitMb.value)
+  const level = usageLevel(status.value?.heapUsedMb ?? 0, heapLimitMb.value)
+  if (level === 'error') return 'error'
+  if (level === 'warning') return 'warning'
+  return 'primary'
+})
+
+const nodePct = computed(() => usagePercent(status.value?.nodes ?? 0, nodeLimit.value))
+
+const nodeTone = computed(() => {
+  const level = usageLevel(status.value?.nodes ?? 0, nodeLimit.value)
   if (level === 'error') return 'error'
   if (level === 'warning') return 'warning'
   return 'primary'
@@ -109,30 +110,18 @@ const memoryTone = computed(() => {
 
 const memoryCaption = computed(() => {
   if (!status.value) return ''
-  const caption = t('wk.memory.caption', `${status.value.heapUsedMb} MB`, `${heapLimitMb.value} MB`)
-  const browserLimitMb = status.value.heapSizeLimitMb ?? 0
-  return browserLimitMb > 0
-    ? `${caption} · ${t('wk.memory.browserLimit', `${browserLimitMb} MB`)}`
-    : caption
+  return t('wk.memory.caption', `${status.value.heapUsedMb} MB`, `${heapLimitMb.value} MB`)
 })
 
-const uptimeText = computed(() => {
-  const parts = splitUptime(status.value?.uptimeSeconds ?? 0)
-  const segments: string[] = []
-  if (parts.hours > 0) segments.push(`${parts.hours} ${t('wk.unit.h')}`)
-  if (parts.hours > 0 || parts.minutes > 0) segments.push(`${parts.minutes} ${t('wk.unit.m')}`)
-  segments.push(`${parts.seconds} ${t('wk.unit.s')}`)
-  return segments.join(' ')
+const nodeCaption = computed(() => {
+  if (!status.value) return ''
+  return t('wk.nodes.caption', `${status.value.nodes}`, `${nodeLimit.value}`)
 })
 
 const lastReloadText = computed(() => {
-  const at = status.value?.lastReloadAt
-  if (!at) return t('wk.facts.never')
-  const stamp = new Date(at)
-  const when = Number.isNaN(stamp.getTime()) ? at : stamp.toLocaleString()
   const reasonKey = reloadReasonKey(status.value?.lastReloadReason)
-  const reason = reasonKey ? t(reasonKey) : status.value?.lastReloadReason ?? ''
-  return reason !== '' ? `${when} · ${reason}` : when
+  if (!reasonKey) return t('wk.facts.never')
+  return t(reasonKey)
 })
 
 function errorMessage(err: unknown): string {
@@ -154,19 +143,26 @@ async function refresh(): Promise<void> {
     statusError.value = errorMessage(err)
   } finally {
     refreshing = false
-    syncPolling()
   }
 }
 
-/** Poll every 3 s only while the kiosk is running. */
+/**
+ * Poll every 3 s — but only while the panel is visible: a hidden tab (or a minimized
+ * desktop window) must not keep the worker busy. Visibility changes restart the timer.
+ */
 function syncPolling(): void {
-  const wanted = running.value && rpc !== undefined
+  const wanted = rpc !== undefined && typeof document !== 'undefined' && !document.hidden
   if (wanted && pollTimer === null) {
     pollTimer = setInterval(() => { void refresh() }, STATUS_POLL_MS)
   } else if (!wanted && pollTimer !== null) {
     clearInterval(pollTimer)
     pollTimer = null
   }
+}
+
+function handleVisibilityChange(): void {
+  syncPolling()
+  if (pollTimer !== null) void refresh()
 }
 
 async function startKiosk(): Promise<void> {
@@ -178,10 +174,11 @@ async function startKiosk(): Promise<void> {
     // A launch failure is a state (success=false + lastError), not an exception.
     if (!status.value.success && status.value.lastError) actionError.value = status.value.lastError
   } catch (err) {
+    // Without the desktop app the start call fails as a typed, localized error.
     actionError.value = errorMessage(err)
   } finally {
     starting.value = false
-    syncPolling()
+    void refresh()
   }
 }
 
@@ -195,7 +192,6 @@ async function stopKiosk(): Promise<void> {
     actionError.value = errorMessage(err)
   } finally {
     stopping.value = false
-    syncPolling()
   }
 }
 
@@ -217,40 +213,16 @@ async function reloadNow(): Promise<void> {
 
 const settings = shallowRef<GetSettingsOutput | null>(null)
 const form = ref<KioskForm | null>(null)
-const browserChoice = ref<string>(BROWSER_AUTO)
-const detectedBrowsers = shallowRef<{ name: string; path: string }[]>([])
 const loadingSettings = ref(false)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
 const saveError = ref<string | null>(null)
 
-const browserItems = computed(() => [
-  { title: t('wk.browser.auto'), value: BROWSER_AUTO },
-  ...detectedBrowsers.value.map(browser => ({ title: browser.name, value: browser.path })),
-  { title: t('wk.browser.custom'), value: BROWSER_CUSTOM },
-])
-
-const customPathShown = computed(() => browserChoice.value === BROWSER_CUSTOM)
-
 const hasStoredPassword = computed(() => settings.value?.autoLogin?.hasPassword === true)
-
-/** Picking a concrete browser (or auto) keeps the free-text path in sync for the payload. */
-watch(browserChoice, (choice) => {
-  if (!form.value || choice === BROWSER_CUSTOM) return
-  form.value.browserPath = choice === BROWSER_AUTO ? '' : choice
-})
-
-function applyBrowserChoice(savedPath: string | null | undefined): void {
-  const resolved = resolveBrowserMode(savedPath, detectedBrowsers.value.map(browser => browser.path))
-  if (resolved.mode === 'saved' && resolved.matchedPath !== null) browserChoice.value = resolved.matchedPath
-  else if (resolved.mode === 'custom') browserChoice.value = BROWSER_CUSTOM
-  else browserChoice.value = BROWSER_AUTO
-}
 
 function applySettings(config: GetSettingsOutput): void {
   settings.value = config
   form.value = formFromSettings(config)
-  applyBrowserChoice(config.browserPath)
 }
 
 async function loadSettings(): Promise<void> {
@@ -259,12 +231,6 @@ async function loadSettings(): Promise<void> {
   loadError.value = null
   try {
     applySettings(await rpc.getSettings({}))
-    // Detection failures degrade to auto + custom; the saved path still selects fine.
-    const detected = await rpc.detectBrowsers({})
-    if (detected.success) {
-      detectedBrowsers.value = detected.browsers ?? []
-      if (settings.value) applyBrowserChoice(settings.value.browserPath)
-    }
   } catch (err) {
     loadError.value = errorMessage(err)
   } finally {
@@ -289,11 +255,15 @@ async function saveSettings(): Promise<void> {
   }
 }
 
-// --- lifecycle -----------------------------------------------------------------------------
+// --- lifecycle ----------------------------------------------------------------------------
 
 onMounted(() => {
   void refresh()
   void loadSettings()
+  syncPolling()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
   const host = client
   if (!host) return
   // `env` is annotated: the symlinked @infinia/plugin-ui resolves @infinia/plugin-sdk to
@@ -304,6 +274,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
   if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null }
 })
 </script>
@@ -359,7 +332,7 @@ onBeforeUnmount(() => {
                 <v-chip :color="loginTone" size="small" variant="tonal">{{ loginText }}</v-chip>
               </div>
             </div>
-            <div v-if="stuckOnLogin" class="wk-caption wk-login-hint">{{ t('wk.login.hint') }}</div>
+            <div v-if="notSignedIn" class="wk-caption wk-login-hint">{{ t('wk.login.hint') }}</div>
 
             <div class="wk-memory">
               <div class="wk-memory-head">
@@ -375,15 +348,21 @@ onBeforeUnmount(() => {
               <div class="wk-caption">{{ memoryCaption }}</div>
             </div>
 
-            <div class="wk-facts">
-              <div class="wk-fact">
+            <div class="wk-memory">
+              <div class="wk-memory-head">
                 <span class="wk-row-label">{{ t('wk.facts.nodes') }}</span>
-                <span class="wk-fact-value">{{ status.nodes }}</span>
+                <span class="wk-memory-value">{{ nodePct }}%</span>
               </div>
-              <div class="wk-fact">
-                <span class="wk-row-label">{{ t('wk.facts.uptime') }}</span>
-                <span class="wk-fact-value">{{ uptimeText }}</span>
-              </div>
+              <v-progress-linear
+                :model-value="nodePct"
+                :color="nodeTone"
+                height="8"
+                rounded
+              />
+              <div class="wk-caption">{{ nodeCaption }}</div>
+            </div>
+
+            <div class="wk-facts">
               <div class="wk-fact">
                 <span class="wk-row-label">{{ t('wk.facts.reloads') }}</span>
                 <span class="wk-fact-value">{{ status.reloadCount }}</span>
@@ -422,7 +401,7 @@ onBeforeUnmount(() => {
               <v-btn
                 variant="outlined"
                 :loading="stopping"
-                :disabled="!running"
+                :disabled="!running && !restarting"
                 data-action="stop-kiosk"
                 @click="stopKiosk"
               >{{ t('wk.action.stop') }}</v-btn>
@@ -458,16 +437,6 @@ onBeforeUnmount(() => {
                 :hint="t('wk.field.urlHint')"
                 persistent-hint
               />
-              <v-select
-                v-model="browserChoice"
-                :items="browserItems"
-                :label="t('wk.field.browser')"
-              />
-              <v-text-field
-                v-if="customPathShown"
-                v-model="form.browserPath"
-                :label="t('wk.field.browserPath')"
-              />
               <div class="wk-grid">
                 <v-text-field
                   v-model.number="form.heapLimitMb"
@@ -500,14 +469,6 @@ onBeforeUnmount(() => {
                 :label="t('wk.field.autoRelaunch')"
                 density="compact"
                 color="primary"
-              />
-              <v-textarea
-                v-model="form.extraArgs"
-                :label="t('wk.field.extraArgs')"
-                :hint="t('wk.extraArgs.hint')"
-                persistent-hint
-                rows="2"
-                auto-grow
               />
 
               <h3 class="wk-sub-title">{{ t('wk.login.sectionTitle') }}</h3>

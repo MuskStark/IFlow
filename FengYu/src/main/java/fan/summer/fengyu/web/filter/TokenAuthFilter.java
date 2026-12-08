@@ -78,6 +78,12 @@ public class TokenAuthFilter extends OncePerRequestFilter {
                 // creation/list/rotation/deletion remain under /api/agent and launch-token auth.
                 || (path.startsWith("/api/workflow-hooks/")
                     && "POST".equalsIgnoreCase(request.getMethod()))
+                // Plugin kiosk broker: workers authenticate with the per-plugin scoped
+                // credential the host injected as FENGYU_KIOSK_BROKER_TOKEN, checked inside
+                // PluginKioskController (plugin-id-bound, constant-time) — they must never
+                // receive this launch token. Only the exact POST shape is public; every other
+                // /api/plugin-runtime path stays under launch-token auth.
+                || isPluginKioskPost(path, request.getMethod())
                 || (path.startsWith("/plugin-runtime/")
                     && ("GET".equalsIgnoreCase(request.getMethod())
                         || "HEAD".equalsIgnoreCase(request.getMethod())))) {
@@ -117,6 +123,25 @@ public class TokenAuthFilter extends OncePerRequestFilter {
             response.setContentType("application/json");
             response.getWriter().write("{\"success\":false,\"error\":\"missing or invalid token\"}");
         }
+    }
+
+    /**
+     * True for exactly {@code POST /api/plugin-runtime/{one-segment}/kiosk} — the plugin kiosk
+     * broker path. The tight shape keeps everything else under the launch token: sibling paths
+     * ({@code /invoke}, {@code /status}, ...), deeper or shallower variants, and other methods
+     * all still demand {@code X-FengYu-Token}. The controller's own scoped-credential check is
+     * mandatory regardless of this gate.
+     */
+    static boolean isPluginKioskPost(String path, String method) {
+        final String prefix = "/api/plugin-runtime/";
+        if (!"POST".equalsIgnoreCase(method) || path == null
+                || !path.startsWith(prefix) || !path.endsWith("/kiosk")) {
+            return false;
+        }
+        String rest = path.substring(prefix.length());
+        int slash = rest.indexOf('/');
+        // Exactly "<pluginId>/kiosk": non-empty plugin id segment, nothing nested, no trailing junk.
+        return slash > 0 && slash == rest.length() - "/kiosk".length();
     }
 
     /**

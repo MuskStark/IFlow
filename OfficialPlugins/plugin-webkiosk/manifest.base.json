@@ -3,7 +3,7 @@
   "id": "fan.summer.webkiosk",
   "name": "Web Kiosk",
   "description": "Show a web system on an unattended fullscreen display of the iFlow desktop app: the app's own kiosk window keeps you signed in and reloads the page before it runs out of memory",
-  "version": "4.0.6",
+  "version": "4.0.7",
   "engines": {
     "fengyu": ">=4.0.0-rc.2 <5.0.0"
   },

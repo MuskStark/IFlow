@@ -1,6 +1,6 @@
 ---
 title: 官方插件 —— 网页大屏浏览器
-description: fan.summer.webkiosk（v4.0.6）详解 —— 一个纯 UI 的官方插件，把网页大屏常驻在智流平台桌面版的无人值守全屏显示上：应用自带的大屏窗口配持久登录档案，在页面崩溃前自动刷新泄漏页面的内存守卫，以及自动重开看门狗。仅做展示，没有 AI 工具，也不是浏览器自动化。
+description: fan.summer.webkiosk（v4.0.7）详解 —— 一个纯 UI 的官方插件，把网页大屏常驻在智流平台桌面版的无人值守全屏显示上：应用自带的大屏窗口配持久登录档案，在页面崩溃前自动刷新泄漏页面的内存守卫，以及自动重开看门狗。仅做展示，没有 AI 工具，也不是浏览器自动化。
 lang: zh-CN
 ---
 
@@ -26,7 +26,7 @@ lang: zh-CN
   "schemaVersion": 2,
   "id": "fan.summer.webkiosk",
   "name": "Web Kiosk",
-  "version": "4.0.6",
+  "version": "4.0.7",
   "engines": { "fengyu": ">=4.0.0-rc.2 <5.0.0" },
   "category": "network",
   "ui": { "entry": "ui/index.html" },

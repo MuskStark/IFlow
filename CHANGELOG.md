@@ -4,6 +4,43 @@ All notable changes to FengYu. Format based on [Keep a Changelog](https://keepac
 
 ---
 
+## [4.0.7] — 2026-12-09
+
+### ✨ Added
+- **Browser-style page zoom for the kiosk window.** `Ctrl/Cmd` + `+` / `-` / `0`, `Ctrl`+wheel
+  and trackpad pinch zoom the kiosk page in multiplicative 10 % steps, clamped to 25 %–500 %,
+  with a brief on-screen zoom indicator after each change; wheel/pinch gestures coalesce to one
+  step per ~150 ms so a flick cannot overshoot. The factor is remembered **per site** by the
+  desktop shell in its own persisted state (Chromium's zoom map is not relied on) and survives
+  page reloads, guard reloads, crash relaunches and app restarts; the exit overlay and the
+  monitoring panel compensate for the zoom and keep a constant on-screen size. The desktop
+  bridge's `kiosk_open` accepts an optional `allowZoom: false` for deployments that need a
+  fixed layout, and the kiosk `status` snapshot now carries the effective `zoomFactor` — the
+  Web Kiosk panel shows it and gained a shortcuts card (EN + ZH).
+- **A floating monitoring panel on the kiosk display.** `Ctrl/Cmd` + `Alt` + `M` toggles a
+  small translucent card pinned to the kiosk's top-left corner, rendered in a closed shadow
+  DOM the page cannot restyle, move or cover. While visible it refreshes every second with the
+  run state, the current page host, JS heap and DOM node usage against the configured limits
+  with colour-coded bars (amber at ≥ 75 %, red at ≥ 90 %), the reload count, the last reload
+  reason and the current zoom; nothing is sampled while it is hidden, and its visibility is
+  remembered across kiosk closes and app restarts. The panel is omitted on the built-in
+  load-failure page (that page is the status surface while the dashboard is down). The desktop
+  bridge exposes a `kiosk_monitor {id, visible}` op; the backend kiosk broker still forwards
+  only the fixed open/close/status/reload family, so the panel cannot be switched remotely.
+- **Fullscreen permission for kiosk pages.** The kiosk window still denies every web
+  permission except `fullscreen`, which is now granted: dashboards can start presentation
+  mode with `element.requestFullscreen()` — the demo/wall-screen use case the kiosk exists
+  for — without weakening any other permission.
+
+### 🐛 Fixed
+- **The kiosk E2E hidden-window test hook can no longer surface a fullscreen window on
+  macOS** (where `kiosk: true` / `fullscreen: true` in the `BrowserWindow` constructor
+  override `show: false`). The `hidden: true` hook now builds the window from an explicit
+  no-surfacing option set — no kiosk/fullscreen/always-on-top, positioned off-screen, never
+  shown — destroys it and fails the open if it still reports visible/fullscreen/kiosk, and a
+  repo-wide guard (`kiosk-test-guard.ts`) refuses to run any kiosk spec unless
+  `FENGYU_KIOSK_TEST_HIDDEN=1` is proven in the Electron MAIN process.
+
 ## [4.0.6] — 2026-12-08
 
 ### ✨ Added

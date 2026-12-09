@@ -18,7 +18,31 @@ import {
   KIOSK_ACTION_POLL_SCRIPT,
   type KioskFailureInfo,
 } from './kiosk-error-page'
-import { createKioskWindow, isChineseLocale, systemLocale, type KioskWindowFactory, type KioskWindowHandle } from './kiosk-window'
+import {
+  buildMonitorPanelScript,
+  buildMonitorPayload,
+  buildMonitorUpdateScript,
+  MONITOR_POLL_MS,
+  MONITOR_REMOVE_SCRIPT,
+} from './kiosk-monitor'
+import {
+  buildOverlayScaleScript,
+  buildZoomIndicatorScript,
+  KioskStateStore,
+  stepZoom,
+  zoomOriginKey,
+  zoomPercent,
+  ZoomWheelGate,
+} from './kiosk-zoom'
+import {
+  createKioskWindow,
+  isChineseLocale,
+  systemLocale,
+  type KioskWindowFactory,
+  type KioskWindowHandle,
+  type KioskZoomCommand,
+  type KioskZoomSource,
+} from './kiosk-window'
 
 /** A validated kiosk_open payload. The login password lives ONLY here, in main-process memory. */
 export interface KioskConfig {
@@ -34,10 +58,20 @@ export interface KioskConfig {
    */
   showExit: boolean
   /**
-   * TEST HOOK: create the window with `show: false`. Refused unless the Electron MAIN process
-   * env `FENGYU_KIOSK_TEST_HIDDEN=1` is set (see kiosk-ipc.ts) — normal callers can never open
-   * an invisible kiosk. Exists so automated end-to-end runs can exercise the real window
-   * lifecycle without taking over the developer's screen.
+   * Browser-style page zoom (Ctrl/Cmd + +/-/0, Ctrl+wheel, pinch). Absent/null defaults to
+   * TRUE; false gives the customer a fixed layout: zoom keys and wheel/pinch gestures fall
+   * through to the page untouched and the zoom indicator is never injected.
+   */
+  allowZoom: boolean
+  /**
+   * TEST HOOK: create a window that CANNOT surface — no kiosk/fullscreen/always-on-top
+   * posture, positioned off-screen, `show: false`, never shown (see buildKioskWindowOptions
+   * in kiosk-window.ts; on macOS `kiosk: true`/`fullscreen: true` would override
+   * `show: false`, so the flags are dropped entirely). Refused unless the Electron MAIN
+   * process env `FENGYU_KIOSK_TEST_HIDDEN=1` is set (see kiosk-ipc.ts) — normal callers can
+   * never open an invisible kiosk. Exists so automated end-to-end runs can exercise the real
+   * window lifecycle without taking over the developer's screen; a hidden window that still
+   * reports visible/fullscreen/kiosk is destroyed and the open FAILS with an abort error.
    */
   hidden: boolean
 }
@@ -129,14 +163,36 @@ export class KioskEntry {
    */
   private failureErrorActive = false
 
+  // ── browser-style zoom + monitoring panel ───────────────────────────────────
+  /** Layout zoom factor currently applied (1 = 100 %); reported as kiosk_status.zoomFactor. */
+  private currentZoom = 1
+  /** Monitoring panel visibility (the Ctrl/Cmd+Alt+M / kiosk_monitor state). */
+  private monitorVisible: boolean
+  /** The last panel sampling tick failed — the shown values are old until the next success. */
+  private monitorStale = true
+  /** Last panel sample (null = nothing known yet — the panel shows '—'). */
+  private monitorHeapMb: number | null = null
+  private monitorNodes: number | null = null
+  private monitorTimer: ReturnType<typeof setInterval> | null = null
+  private monitorInFlight = false
+  /** Rate gate for wheel/pinch zoom commands (keyboard steps stay unthrottled). */
+  private readonly zoomWheelGate = new ZoomWheelGate()
+
   constructor(
     config: KioskConfig,
     private readonly createWindow: KioskWindowFactory,
     /** Invoked for BOTH overlay/Esc exits; KioskManager wires it to close(id) for kiosk_close parity. */
     private readonly onUserExit: () => void = () => this.close(),
     private readonly locale: () => string = systemLocale,
+    /**
+     * Persisted per-origin zoom factors + per-kiosk monitoring visibility (a small JSON
+     * under the app's userData, see kiosk-zoom.ts). null (tests) degrades to session-only
+     * state: zoom resets with each launch, the panel starts hidden.
+     */
+    private readonly store: KioskStateStore | null = null,
   ) {
     this.config = config
+    this.monitorVisible = store?.loadMonitorVisible(config.id) ?? false
   }
 
   /** Re-read after launch()/reapply(): TS cannot narrow a field mutated across awaits. */
@@ -173,11 +229,21 @@ export class KioskEntry {
     this.handle = handle
     handle.onDidLoad(() => void this.afterLoad(handle))
     handle.onDidFailLoad((info) => this.onLoadFailed(handle, info))
-    handle.onDidNavigate((url) => this.onDidNavigateUrl(handle, url))
+    handle.onDidNavigate((url) => {
+      this.onDidNavigateUrl(handle, url)
+      // Committed navigation: re-apply the persisted per-origin zoom BEFORE first paint
+      // (did-navigate precedes the first frame of the new document).
+      this.applyZoomForUrl(url)
+    })
     handle.onRenderGone((reason) => this.onRenderGone(reason))
     handle.onClosed(() => this.onClosed())
     handle.setEscapeHoldEnabled(this.config.showExit)
     handle.onEscapeHold(() => this.requestExit())
+    handle.setZoomEnabled(this.zoomAllowed())
+    handle.onZoomCommand((direction, source) => this.onZoomCommand(direction, source))
+    handle.onMonitorToggle(() => this.setMonitorVisible(!this.monitorVisible))
+    this.currentZoom = 1 // the persisted factor is re-applied by applyZoomForUrl on did-navigate
+    this.monitorStale = true
     // Listens for the exit-overlay 'exit' flag while running and the error page's
     // 'retry'/'exit' flags while failing; polls are no-ops unless one of the two applies.
     this.startActionPoll()
@@ -204,17 +270,215 @@ export class KioskEntry {
   }
 
   /**
+   * All page chrome (re)armed after a successful load: the exit overlay + action poll, the
+   * zoom indicator (allowZoom only), the monitoring panel when visible, and the zoom
+   * compensation transform that keeps every overlay at a constant on-screen size.
+   */
+  private armPageChrome(): void {
+    this.armExitAffordances()
+    const handle = this.handle
+    if (!handle || handle.isDestroyed()) return
+    if (this.zoomAllowed()) {
+      void handle.evaluate(buildZoomIndicatorScript({ zh: isChineseLocale(this.locale()) }))
+        .catch(() => { /* page navigated on; next load re-injects */ })
+    }
+    if (this.monitorVisible) {
+      void handle.evaluate(buildMonitorPanelScript(this.monitorPayload()))
+        .catch(() => { /* page navigated on; next load re-injects */ })
+      this.startMonitorPoll()
+    }
+    void this.applyOverlayScale()
+  }
+
+  // ── browser-style zoom ──────────────────────────────────────────────────────
+
+  /** allowZoom defaults to true; only an explicit false gives a fixed layout. */
+  private zoomAllowed(): boolean {
+    return this.config.allowZoom !== false
+  }
+
+  /**
+   * A zoom shortcut arrived (keys unthrottled; wheel/pinch coalesced by the gate so a
+   * flick does not jump several steps per gesture event). Steps, persists per origin,
+   * applies, and shows the transient indicator.
+   */
+  private onZoomCommand(direction: KioskZoomCommand, source: KioskZoomSource): void {
+    if (!this.zoomAllowed()) return
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) return
+    if (source === 'wheel' && !this.zoomWheelGate.tryAcquire()) return
+    this.applyZoomEverywhere(stepZoom(this.currentZoom, direction), { indicate: true })
+  }
+
+  /**
+   * Apply a factor everywhere at once: the page layout zoom, the per-origin persistence
+   * (a reset DELETES the stored origin so defaults apply again), the indicator and the
+   * overlay compensation. `persist: false` only when zoom is being force-disabled.
+   */
+  private applyZoomEverywhere(factor: number, opts: { indicate: boolean; persist?: boolean }): void {
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) return
+    this.currentZoom = factor
+    try {
+      handle.applyZoom(factor)
+    } catch {
+      return // window died mid-step; the next navigation re-applies from the store
+    }
+    const origin = zoomOriginKey(handle.url())
+    if (origin && opts.persist !== false) {
+      this.store?.saveZoom(this.config.id, origin, factor === 1 ? null : factor)
+    }
+    if (opts.indicate) {
+      const pct = zoomPercent(factor)
+      void handle.evaluate(`window.__fengyuKioskZoomHint && window.__fengyuKioskZoomHint(${pct})`)
+        .catch(() => { /* indicator document gone — the next change re-pokes it */ })
+    }
+    void this.applyOverlayScale()
+  }
+
+  /**
+   * Re-apply the persisted zoom after a committed navigation (reload, guard reload,
+   * relaunch, url switch). Non-web documents (our data: error page) always render at
+   * 100 % — zoom is a per-site setting, and the error page is shared chrome.
+   */
+  private applyZoomForUrl(url: string): void {
+    if (!this.zoomAllowed() || this.closing) {
+      this.currentZoom = 1
+      return
+    }
+    const origin = zoomOriginKey(url)
+    if (origin === null) {
+      this.applyZoomEverywhere(1, { indicate: false, persist: false })
+      return
+    }
+    const factor = this.store?.loadZoom(this.config.id, origin) ?? 1
+    this.applyZoomEverywhere(factor, { indicate: false, persist: false })
+  }
+
+  /** Keep the exit overlay + zoom indicator (top-right chrome) at a constant screen size. */
+  private async applyOverlayScale(): Promise<void> {
+    const handle = this.handle
+    if (!handle || handle.isDestroyed()) return
+    try {
+      await handle.evaluate(buildOverlayScaleScript(this.currentZoom))
+    } catch {
+      // The document may be navigating; the next load/zoom re-applies.
+    }
+  }
+
+  // ── monitoring panel ────────────────────────────────────────────────────────
+
+  /**
+   * Show/hide the floating monitoring panel (Ctrl/Cmd+Alt+M on the kiosk, or the bridge's
+   * kiosk_monitor op). The on/off state persists per kiosk id and survives closes and app
+   * restarts; a `hidden:true` window and the error page defer the DOM until a real page
+   * load arms the chrome.
+   */
+  setMonitorVisible(visible: boolean): void {
+    if (visible === this.monitorVisible) return
+    this.monitorVisible = visible
+    this.store?.saveMonitorVisible(this.config.id, visible)
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) return
+    if (visible && this.state === 'running' && !this.showingErrorPage) {
+      void handle.evaluate(buildMonitorPanelScript(this.monitorPayload()))
+        .catch(() => { /* page navigated on; the next load re-injects while visible */ })
+      this.startMonitorPoll()
+    } else if (!visible) {
+      this.stopMonitorPoll()
+      void handle.evaluate(MONITOR_REMOVE_SCRIPT).catch(() => { /* document gone anyway */ })
+    }
+  }
+
+  private startMonitorPoll(): void {
+    if (this.monitorTimer !== null) return
+    this.monitorTimer = setInterval(() => { void this.monitorTick() }, MONITOR_POLL_MS)
+  }
+
+  private stopMonitorPoll(): void {
+    if (this.monitorTimer !== null) {
+      clearInterval(this.monitorTimer)
+      this.monitorTimer = null
+    }
+  }
+
+  /**
+   * ONE cheap executeJavaScript per second while the panel is visible: the script samples
+   * the page AND re-renders the panel with the sample merged into the main-process state.
+   * A failed tick (renderer unresponsive, navigating) marks the panel stale — the next
+   * successful tick renders the stale marker once, then fresh values clear it.
+   */
+  private async monitorTick(): Promise<void> {
+    if (this.monitorInFlight) return
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing || !this.monitorVisible
+      || this.showingErrorPage || this.state !== 'running') {
+      this.stopMonitorPoll()
+      return
+    }
+    this.monitorInFlight = true
+    try {
+      const sample = await handle.evaluate<{ heap: number | null; nodes: number }>(
+        buildMonitorUpdateScript(this.monitorPayload()),
+      )
+      const heapMb = sample && sample.heap != null && Number.isFinite(sample.heap)
+        ? sample.heap / MB
+        : null
+      this.monitorHeapMb = heapMb
+      this.monitorNodes = sample && Number.isFinite(sample.nodes) ? sample.nodes : null
+      this.monitorStale = false
+      // The panel's fresher sample also feeds kiosk_status between guard ticks.
+      this.heapUsedMb = heapMb != null ? Math.max(0, Math.round(heapMb)) : 0
+      this.nodes = this.monitorNodes ?? 0
+    } catch {
+      this.monitorStale = true
+    } finally {
+      this.monitorInFlight = false
+    }
+  }
+
+  /** The localized display payload for the panel (thresholds, times, copy resolved here). */
+  private monitorPayload() {
+    return buildMonitorPayload({
+      state: this.state,
+      url: this.handle?.url() ?? '',
+      heapLimitMb: this.config.limits.heapLimitMb,
+      nodeLimit: this.config.limits.nodeLimit,
+      reloadCount: this.reloadCount,
+      lastReloadReason: this.lastReloadReason,
+      lastReloadAt: this.lastReloadAt,
+      zoomFactor: this.currentZoom,
+      stale: this.monitorStale,
+      zh: isChineseLocale(this.locale()),
+      now: Date.now(),
+      heapUsedMb: this.monitorHeapMb,
+      nodes: this.monitorNodes,
+    })
+  }
+
+  /**
    * Apply a new kiosk_open payload to an existing entry, in place. Covers both a running
    * kiosk and one that is 'restarting' with a LIVE window (error page + retry loop): a URL
    * switch navigates the existing window directly instead of spawning a second one.
    */
   async reapply(next: KioskConfig): Promise<string> {
     const previousUrl = this.config.url
+    const previousAllowZoom = this.zoomAllowed()
     this.config = next // replaces the login object wholesale — the old password is dropped
     this.guard?.updateLimits(next.limits)
     const handle = this.handle
     if ((this.state === 'running' || this.showingErrorPage) && handle && !handle.isDestroyed()) {
       handle.setEscapeHoldEnabled(next.showExit)
+      if (previousAllowZoom !== this.zoomAllowed()) {
+        handle.setZoomEnabled(this.zoomAllowed())
+        if (!this.zoomAllowed()) {
+          // Fixed layout demanded mid-flight: drop the applied zoom (stored per-origin
+          // factors are kept, so re-enabling restores them on the next navigation).
+          this.currentZoom = 1
+          try { handle.applyZoom(1) } catch { /* window dying */ }
+          void this.applyOverlayScale()
+        }
+      }
       if (next.url !== previousUrl) {
         // Drive it like a retry toward the new URL: drop the error page first, then navigate.
         // Hang-guarded so a non-responding server cannot pin the serialized bridge op queue.
@@ -226,7 +490,7 @@ export class KioskEntry {
         this.retryInFlight = false
         if (outcome.kind === 'ok' && !this.showingErrorPage) {
           this.noteSuccessfulLoad(true)
-          this.armExitAffordances()
+          this.armPageChrome()
           return `navigated to ${next.url}`
         }
         if (outcome.kind === 'hang') return 'the new page is still loading; failures retry automatically'
@@ -273,6 +537,7 @@ export class KioskEntry {
     this.clearRetryTimer()
     this.disarmHangTimer()
     this.stopActionPoll()
+    this.stopMonitorPoll()
     this.guard?.stop()
     this.guard = null
     this.dropSecrets()
@@ -300,6 +565,8 @@ export class KioskEntry {
       lastReloadReason: this.lastReloadReason,
       heapUsedMb: this.state === 'stopped' ? 0 : this.heapUsedMb,
       nodes: this.state === 'stopped' ? 0 : this.nodes,
+      // Effective layout zoom of the page content (1 = 100 %); fixed-layout kiosks report 1.
+      zoomFactor: this.zoomAllowed() ? this.currentZoom : 1,
       lastError: this.lastError,
       summary: `kiosk ${this.config.id} is ${this.state}`,
     }, this.config.login?.password)
@@ -420,7 +687,7 @@ export class KioskEntry {
     // Each main-frame load gets one auto-login opportunity.
     this.loginAttemptedForLoad = false
     this.noteSuccessfulLoad(true)
-    this.armExitAffordances()
+    this.armPageChrome()
     const url = handle.url()
     this.observeLoginState(url)
     const login = this.config.login
@@ -495,6 +762,11 @@ export class KioskEntry {
     this.retryInFlight = false
     this.showingErrorPage = true
     this.guard?.stop() // paused while the dashboard is down; resumed by the next real load
+    // The error page is the status surface while the dashboard is down: the monitoring
+    // panel is deliberately omitted from it (and its sampling stops). armPageChrome
+    // brings the panel back with the next real load while the preference says visible.
+    this.stopMonitorPoll()
+    this.monitorStale = true
     this.heapUsedMb = 0
     this.nodes = 0
     this.lastError = sanitizeReason(detail)
@@ -542,7 +814,7 @@ export class KioskEntry {
       // leaving the entry in limbo (state 'restarting', no error page, no retry scheduled).
       if (outcome.kind === 'ok' && !this.showingErrorPage && !this.closing && this.handle === handle) {
         this.noteSuccessfulLoad(true)
-        this.armExitAffordances()
+        this.armPageChrome()
       }
     })()
   }
@@ -660,6 +932,11 @@ export class KioskEntry {
     this.clearRetryTimer()
     this.disarmHangTimer()
     this.stopActionPoll()
+    this.stopMonitorPoll()
+    this.monitorStale = true
+    this.monitorHeapMb = null
+    this.monitorNodes = null
+    this.currentZoom = 1 // re-applied from the store when the relaunched window navigates
     // A fresh window starts a fresh retry sequence (the window-relaunch backoff takes over).
     this.retryInFlight = false
     this.showingErrorPage = false
@@ -744,7 +1021,7 @@ function safeMessage(e: unknown): string {
 
 /**
  * Registry of running kiosks, keyed by id — one kiosk at a time per id. Owns the op surface
- * (open/close/status/reload) and the teardown path (bridge close → app quit).
+ * (open/close/status/reload/monitor) and the teardown path (bridge close → app quit).
  */
 export class KioskManager {
   private readonly entries = new Map<string, KioskEntry>()
@@ -753,6 +1030,11 @@ export class KioskManager {
     private readonly createWindow: KioskWindowFactory = createKioskWindow,
     /** UI locale for the in-window error page and exit overlay (app.getLocale in production). */
     private readonly locale: () => string = systemLocale,
+    /**
+     * Persisted kiosk UI state (per-origin zoom, monitoring visibility; see kiosk-zoom.ts).
+     * null keeps everything session-only — production passes the userData-backed store.
+     */
+    private readonly store: KioskStateStore | null = null,
   ) {}
 
   /** kiosk_open. When the id already has a window the config is applied in place. */
@@ -761,7 +1043,7 @@ export class KioskManager {
     if (!existing) {
       // The exit affordances route through close(id) so overlay/Esc exits are EXACTLY a
       // kiosk_close (same teardown, same entry removal, same status afterwards).
-      const entry = new KioskEntry(config, this.createWindow, () => { this.close(config.id) }, this.locale)
+      const entry = new KioskEntry(config, this.createWindow, () => { this.close(config.id) }, this.locale, this.store)
       this.entries.set(config.id, entry)
       await entry.launch()
       if (entry.currentState() !== 'running') {
@@ -837,6 +1119,24 @@ export class KioskManager {
     return this.withSnapshot(entry, { success: true, summary: `kiosk ${id} reloaded (reason: ${sanitizeReason(reason)})` })
   }
 
+  /**
+   * kiosk_monitor — show/hide the floating monitoring panel from the bridge (same state the
+   * Ctrl/Cmd+Alt+M shortcut on the kiosk toggles; both persist per kiosk id). Unknown ids
+   * fail like kiosk_reload — the panel belongs to a running kiosk.
+   */
+  monitor(id: string, visible: boolean): Record<string, unknown> {
+    const entry = this.entries.get(id)
+    if (!entry) {
+      return { success: false, summary: `kiosk ${id} is not open` }
+    }
+    entry.setMonitorVisible(visible)
+    return this.withSnapshot(entry, {
+      success: true,
+      monitorVisible: visible,
+      summary: `kiosk ${id} monitoring panel ${visible ? 'shown' : 'hidden'}`,
+    })
+  }
+
   /** Shell teardown (bridge close / app quit): destroy every window, stop every timer. */
   closeAll(): void {
     for (const entry of this.entries.values()) entry.close()
@@ -864,6 +1164,7 @@ export class KioskManager {
       lastReloadReason: '',
       heapUsedMb: 0,
       nodes: 0,
+      zoomFactor: 1,
       lastError: '',
       ...envelope,
     }

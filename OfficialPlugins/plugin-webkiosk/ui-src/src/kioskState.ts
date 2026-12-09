@@ -13,6 +13,15 @@ export function usagePercent(used: number, limit: number): number {
   return Math.min(100, Math.round((used / limit) * 100))
 }
 
+/**
+ * The kiosk page's effective zoom as a display percent (1 → 100). A missing value
+ * (older shell without the additive field) reads as 100 %.
+ */
+export function zoomPercent(zoomFactor: number | null | undefined): number {
+  const factor = typeof zoomFactor === 'number' && Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1
+  return Math.round(factor * 100)
+}
+
 /** ok below 70% of the limit, warning below 90%, error at or above 90%. */
 export function usageLevel(used: number, limit: number): MemoryLevel {
   if (limit <= 0 || used <= 0) return 'ok'

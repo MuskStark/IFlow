@@ -21,11 +21,14 @@ const ID_MAX_LENGTH = 200
 
 /**
  * TEST HOOK gate: `kiosk_open` accepts `hidden: true` ONLY when the Electron MAIN process env
- * is `FENGYU_KIOSK_TEST_HIDDEN=1`, in which case the window is created with `show: false` so
- * an automated E2E run can exercise the real kiosk lifecycle without taking over the
- * developer's screen. Without that env the request is refused — no production path can ever
- * open an invisible kiosk. Nothing else about the hidden window differs (same posture, guards,
- * and lifecycle).
+ * is `FENGYU_KIOSK_TEST_HIDDEN=1`, in which case the window is created WITHOUT any surfacing
+ * posture — no kiosk/fullscreen/always-on-top, positioned off-screen, `show: false`, never
+ * shown (see buildKioskWindowOptions in kiosk-window.ts) — so an automated E2E run can
+ * exercise the real kiosk lifecycle without taking over the developer's screen. (On macOS,
+ * `kiosk: true`/`fullscreen: true` would override `show: false`, so the flags are dropped
+ * entirely.) If a hidden window still reports visible/fullscreen/kiosk right after creation
+ * it is destroyed and the open FAILS. Without that env the request is refused — no production
+ * path can ever open an invisible kiosk.
  */
 const KIOSK_TEST_HIDDEN_ENV = 'FENGYU_KIOSK_TEST_HIDDEN'
 
@@ -49,6 +52,11 @@ export async function handleKioskOp(
         const reason = reqString(params, 'reason')
         return manager.reload(id, reason)
       }
+      case 'kiosk_monitor': {
+        const id = reqString(params, 'id').trim()
+        const visible = reqBool(params, 'visible')
+        return manager.monitor(id, visible)
+      }
       default:
         return { success: false, summary: `unknown method: ${method}` }
     }
@@ -66,7 +74,8 @@ function parseOpenParams(params: Record<string, unknown>): KioskConfig {
   const limits = parseLimits(params.limits)
   const hidden = parseHidden(params.hidden)
   const showExit = parseShowExit(params.showExit)
-  return { id, url, limits, autoRelaunch, login: parseLogin(params.login), hidden, showExit }
+  const allowZoom = parseAllowZoom(params.allowZoom)
+  return { id, url, limits, autoRelaunch, login: parseLogin(params.login), hidden, showExit, allowZoom }
 }
 
 /**
@@ -77,6 +86,17 @@ function parseOpenParams(params: Record<string, unknown>): KioskConfig {
 function parseShowExit(raw: unknown): boolean {
   if (raw == null) return true
   if (typeof raw !== 'boolean') throw new Error('showExit must be a boolean')
+  return raw
+}
+
+/**
+ * Browser-style page zoom (Ctrl/Cmd + +/-/0, Ctrl+wheel, pinch). Optional, strictly
+ * boolean-or-absent with the same absent-means-true default as showExit, so existing
+ * payloads keep the zooming behaviour; false serves customers who need a fixed layout.
+ */
+function parseAllowZoom(raw: unknown): boolean {
+  if (raw == null) return true
+  if (typeof raw !== 'boolean') throw new Error('allowZoom must be a boolean')
   return raw
 }
 

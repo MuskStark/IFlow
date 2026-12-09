@@ -7,6 +7,7 @@ import {
   reloadReasonKey,
   usageLevel,
   usagePercent,
+  zoomPercent,
   type KioskForm,
 } from './kioskState'
 
@@ -64,6 +65,24 @@ describe('usage level', () => {
     expect(usagePercent(3072, 1536)).toBe(100)
     expect(usagePercent(512, 0)).toBe(0)
     expect(usagePercent(400000, 600000)).toBe(67)
+  })
+})
+
+describe('zoom factor display', () => {
+  it('formats the effective zoom factor as a display percent', () => {
+    expect(zoomPercent(1)).toBe(100)
+    expect(zoomPercent(1.1)).toBe(110)
+    expect(zoomPercent(0.25)).toBe(25)
+    expect(zoomPercent(5)).toBe(500)
+    expect(zoomPercent(1.21)).toBe(121)
+  })
+
+  it('treats a missing or invalid value as 100 % (older shells without the field)', () => {
+    expect(zoomPercent(undefined)).toBe(100)
+    expect(zoomPercent(null)).toBe(100)
+    expect(zoomPercent(0)).toBe(100)
+    expect(zoomPercent(Number.NaN)).toBe(100)
+    expect(zoomPercent(-1)).toBe(100)
   })
 })
 

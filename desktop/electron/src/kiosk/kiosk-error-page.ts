@@ -221,6 +221,9 @@ export function buildExitOverlayScript(p: KioskOverlayParams): string {
   style.textContent = [
     ':host{all:initial}',
     ':host{position:fixed;top:12px;right:12px;z-index:2147483647;pointer-events:none;'
+      // transform-origin + inline transform (set by the main process, see kiosk-zoom.ts)
+      // keep the overlay at a constant on-screen size while the page layout zooms.
+      + 'transform-origin:top right;'
       + 'font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}',
     'button{all:initial;pointer-events:auto;display:block;opacity:0;visibility:hidden;'
       + 'transition:opacity .4s ease;box-sizing:border-box;border:1px solid rgba(0,0,0,.15);'

@@ -72,6 +72,7 @@ export type StartOutput = {
   summary: string
   title?: string | null
   url?: string | null
+  zoomFactor: number
 }
 
 export type StatusInput = {}
@@ -90,6 +91,7 @@ export type StatusOutput = {
   summary: string
   title?: string | null
   url?: string | null
+  zoomFactor: number
 }
 
 export type StopInput = {}
@@ -108,6 +110,7 @@ export type StopOutput = {
   summary: string
   title?: string | null
   url?: string | null
+  zoomFactor: number
 }
 
 export interface PluginRpc {

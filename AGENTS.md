@@ -122,6 +122,13 @@ These cost real release cycles; do not repeat them.
   opt-in env var, so only `launch.spec.ts` runs there. When adding a new desktop E2E, either keep
   it gating-stable or gate it behind its own opt-in env var — never let an unstable spec take down
   the stable one.
+- **On macOS, `kiosk: true` / `fullscreen: true` in the `BrowserWindow` constructor override
+  `show: false` and force the window on-screen in fullscreen.** A hidden-window E2E hook
+  (`FENGYU_KIOSK_TEST_HIDDEN=1`, see `desktop/electron/src/kiosk/`) must therefore drop
+  kiosk/fullscreen/always-on-top entirely (off-screen, never shown), assert invisibility right
+  after creation, and abort the open if the window reports visible — the first "hidden" kiosk
+  hook kept the flags and put a real fullscreen window over the developer's screen during every
+  E2E run.
 - **A Playwright Electron `app.evaluate` that reads `process.env.*` set during main-process init
   races that init.** Wait for the main window's `domcontentloaded` first (skip splash + devtools
   windows, as `launch.spec.ts` does) — that guarantees `main.ts` async init (including

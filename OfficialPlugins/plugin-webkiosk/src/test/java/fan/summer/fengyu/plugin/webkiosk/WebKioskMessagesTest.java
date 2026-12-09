@@ -132,7 +132,7 @@ class WebKioskMessagesTest {
         return new KioskBroker() {
             private KioskRuntime running() {
                 return new KioskRuntime(true, KioskRuntime.STATE_RUNNING, "https://dash.example.com/",
-                        "Dash", KioskRuntime.LOGGED_IN_YES, 0, null, 0, 0, null);
+                        "Dash", KioskRuntime.LOGGED_IN_YES, 0, null, 0, 0, 1.0, null);
             }
 
             @Override

@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, screen, type BrowserWindowConstructorOptions } from 'electron'
 import { buildExitOverlayScript } from './kiosk-error-page'
 
 /** Best-effort UI locale for kiosk error/exit chrome: zh when the app runs under Chinese. */
@@ -19,6 +19,11 @@ export function isChineseLocale(locale: string): boolean {
 export const ESCAPE_HOLD_MS = 2_000
 /** Interval of the hold-progress updates pushed into the page hint. */
 const ESCAPE_HOLD_PROGRESS_MS = 100
+
+/** A zoom/monitor command recognised from the keyboard or the wheel/pinch gesture. */
+export type KioskZoomCommand = 'in' | 'out' | 'reset'
+/** Where a zoom command came from: an unthrottled keyboard shortcut or a wheel/pinch gesture. */
+export type KioskZoomSource = 'key' | 'wheel'
 
 /**
  * The surface the kiosk entry drives, isolated from Electron so the whole kiosk lifecycle
@@ -62,6 +67,19 @@ export interface KioskWindowHandle {
   setEscapeHoldEnabled(enabled: boolean): void
   /** Esc was HELD for the full 2 seconds — the entry exits exactly like kiosk_close. */
   onEscapeHold(cb: () => void): void
+  /**
+   * Turn the browser-style zoom shortcuts on or off (kiosk_open's `allowZoom`). When off,
+   * zoom keys and wheel/pinch gestures fall through to the page untouched.
+   */
+  setZoomEnabled(enabled: boolean): void
+  /** A zoom command from Ctrl/Cmd + +/-/0 keys, Ctrl+wheel or a trackpad pinch. */
+  onZoomCommand(cb: (direction: KioskZoomCommand, source: KioskZoomSource) => void): void
+  /** Ctrl/Cmd + Alt + M was pressed — the monitoring panel toggle shortcut. */
+  onMonitorToggle(cb: () => void): void
+  /** Apply the layout zoom factor (1 = 100 %) to the page. */
+  applyZoom(factor: number): void
+  /** The zoom factor this handle last applied (tracked main-process side). */
+  zoomFactor(): number
   destroy(): void
   isDestroyed(): boolean
 }
@@ -73,57 +91,172 @@ function sanitizeKioskPartition(id: string): string {
   return id.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80) || 'default'
 }
 
+/** Abort message when a hidden test window surfaces anyway (see buildKioskWindowOptions). */
+export const HIDDEN_KIOSK_VISIBLE_ABORT_MESSAGE =
+  'hidden kiosk window unexpectedly became visible; aborting so the developer\'s screen is not taken over'
+
+/** Margin beyond the rightmost/bottom-most display edge where hidden test windows park. */
+const HIDDEN_OFFSCREEN_MARGIN_PX = 10_000
+/** Fallback origin when the screen API is unavailable (tests, pre-app-ready): far off-screen. */
+const HIDDEN_OFFSCREEN_FALLBACK_ORIGIN = { x: -32_000, y: -32_000 }
+
+/** Sane page size for the hidden test window (it must still exercise real layout/polling). */
+const HIDDEN_WINDOW_SIZE = { width: 1280, height: 800 }
+
 /**
- * Create one locked fullscreen kiosk window for `id`.
+ * An origin outside every connected display, so even a window that is forced visible cannot
+ * overlap the developer's work. Falls back to a fixed far origin when `screen` is not ready
+ * yet (it throws before app ready, and does not exist in unit tests).
+ */
+function hiddenOffScreenOrigin(): { x: number; y: number } {
+  try {
+    const displays = screen.getAllDisplays()
+    if (displays.length === 0) throw new Error('no displays')
+    const right = Math.max(...displays.map((d) => d.bounds.x + d.bounds.width))
+    const bottom = Math.max(...displays.map((d) => d.bounds.y + d.bounds.height))
+    return { x: right + HIDDEN_OFFSCREEN_MARGIN_PX, y: bottom + HIDDEN_OFFSCREEN_MARGIN_PX }
+  } catch {
+    return { ...HIDDEN_OFFSCREEN_FALLBACK_ORIGIN }
+  }
+}
+
+/**
+ * The TWO explicit BrowserWindow option sets (real wall screen vs hidden test hook). Kept as
+ * separate literals — NOT one shared object with toggles — so a future option addition can
+ * never silently leak a surfacing flag into the hidden set.
+ *
+ * On macOS, `kiosk: true` / `fullscreen: true` in the constructor override `show: false` and
+ * force the window on-screen in fullscreen. That is exactly what happened to the first
+ * "hidden" E2E hook (it kept the flags and covered the developer's screen), so the hidden
+ * set drops every surfacing flag entirely: no kiosk, no fullscreen, no always-on-top, never
+ * shown, non-focusable, off-screen. `backgroundThrottling: false` keeps the renderer's
+ * timers/polling at real-window behaviour on a never-shown page.
+ */
+export function buildKioskWindowOptions(id: string): { real: BrowserWindowConstructorOptions; hidden: BrowserWindowConstructorOptions } {
+  const partition = `persist:fengyu-kiosk-${sanitizeKioskPartition(id)}`
+  const webPreferences = {
+    partition,
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    // No preload on purpose: the kiosk renders untrusted third-party pages and needs no
+    // host bridge — a compromised page must have no path into the shell.
+  }
+  // Computed ONCE so x and y come from the same display snapshot.
+  const hiddenOrigin = hiddenOffScreenOrigin()
+  return {
+    // The locked wall-screen posture: fullscreen kiosk above everything, shown.
+    real: {
+      title: 'FengYu Kiosk',
+      kiosk: true,
+      fullscreen: true,
+      alwaysOnTop: true,
+      autoHideMenuBar: true,
+      skipTaskbar: false,
+      frame: false, // no title bar
+      show: true,
+      webPreferences,
+    },
+    // The automated-test hook: CANNOT become fullscreen, kiosk or visible. Everything
+    // page-level (isolation, guards, executeJavaScript sampling, chrome injection) still
+    // runs exactly like the real window — only the OS-level posture is neutralised.
+    hidden: {
+      title: 'FengYu Kiosk',
+      kiosk: false,
+      fullscreen: false,
+      alwaysOnTop: false,
+      autoHideMenuBar: true,
+      skipTaskbar: true,
+      focusable: false,
+      frame: false,
+      show: false,
+      x: hiddenOrigin.x,
+      y: hiddenOrigin.y,
+      width: HIDDEN_WINDOW_SIZE.width,
+      height: HIDDEN_WINDOW_SIZE.height,
+      webPreferences: { ...webPreferences, backgroundThrottling: false },
+    },
+  }
+}
+
+/**
+ * Belt and braces for the hidden test hook: the moment the window exists it must report
+ * invisible AND free of any fullscreen/kiosk posture. macOS constructor options or a future
+ * option regression could surface it — if any check fails, destroy the window immediately
+ * and throw so `kiosk_open` FAILS loudly instead of taking over the developer's screen.
+ */
+function assertHiddenKioskInert(win: BrowserWindow): void {
+  const visible = probe(() => win.isVisible())
+  const fullscreen = probe(() => win.isFullScreen())
+  const kiosk = probe(() => win.isKiosk())
+  if (visible || fullscreen || kiosk) {
+    win.destroy()
+    throw new Error(HIDDEN_KIOSK_VISIBLE_ABORT_MESSAGE)
+  }
+}
+
+/** A window probe that reports false (not "broken") when the window is already gone. */
+function probe(check: () => boolean): boolean {
+  try {
+    return check()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Create one kiosk window for `id` — the locked fullscreen wall screen in real mode.
  *
  * `hidden` is the automated-test hook (`kiosk_open` with `hidden: true`, refused by kiosk-ipc
- * unless the main process env `FENGYU_KIOSK_TEST_HIDDEN=1`): the window is created with
- * `show: false` so an E2E run can exercise the real lifecycle without taking over the screen.
- * Everything else — kiosk/fullscreen/always-on-top posture, isolation, guards — is identical.
+ * unless the main process env `FENGYU_KIOSK_TEST_HIDDEN=1`): the window is created WITHOUT
+ * any surfacing posture — no kiosk/fullscreen/always-on-top, off-screen, never shown (see
+ * {@link buildKioskWindowOptions}) — so an E2E run can exercise the real lifecycle without
+ * taking over the screen. If the created window still reports visible/fullscreen/kiosk it is
+ * destroyed immediately and this call THROWS, failing the open. Everything page-level —
+ * isolation, guards, executeJavaScript sampling, chrome injection — is identical.
  *
  * Security posture (mirrors browser/session.ts, tightened for an unattended wall screen):
  *  - dedicated `persist:fengyu-kiosk-<id>` partition — cookies/localStorage survive shell
  *    restarts (the kiosk "stays signed in") but share NOTHING with the main window (default
  *    session) or the AI browser windows (`persist:fengyu-browser*`);
- *  - ALL web permissions denied (unlike the main/AI sessions, a kiosk does not even get the
- *    sanitized-clipboard/display-capture allowances — Electron auto-approves without handlers,
+ *  - ALL web permissions denied except `fullscreen` — dashboards start presentation mode with
+ *    element.requestFullscreen(); unlike the main/AI sessions a kiosk does not even get the
+ *    sanitized-clipboard/display-capture allowances (Electron auto-approves without handlers,
  *    electron#12931);
  *  - window.open: http(s) targets navigate the kiosk ITSELF (a kiosk must never delegate to
  *    the system browser or spawn unguarded child windows), everything else is denied;
  *  - will-navigate: http(s) only — file:/chrome:/... escapes are blocked.
  */
 export function createKioskWindow(id: string, hidden = false): KioskWindowHandle {
-  const win = new BrowserWindow({
-    title: 'FengYu Kiosk',
-    kiosk: true,
-    fullscreen: true,
-    alwaysOnTop: true,
-    autoHideMenuBar: true,
-    skipTaskbar: false,
-    frame: false, // no title bar
-    show: !hidden,
-    webPreferences: {
-      partition: `persist:fengyu-kiosk-${sanitizeKioskPartition(id)}`,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      // No preload on purpose: the kiosk renders untrusted third-party pages and needs no
-      // host bridge — a compromised page must have no path into the shell.
-    },
-  })
-  // The constructor option is a plain boolean; the 'screen-saver' level needs the explicit
-  // call (highest always-on-top tier, so dashboard overlays cannot float above the kiosk).
-  win.setAlwaysOnTop(true, 'screen-saver')
-  win.focus()
+  const options = buildKioskWindowOptions(id)
+  const win = new BrowserWindow(hidden ? options.hidden : options.real)
+  if (hidden) {
+    // The window must be inert the moment it exists; anything else aborts the open.
+    assertHiddenKioskInert(win)
+  } else {
+    // The constructor option is a plain boolean; the 'screen-saver' level needs the explicit
+    // call (highest always-on-top tier, so dashboard overlays cannot float above the kiosk).
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.focus()
+  }
 
   const wc = win.webContents
   // Default-DENY every web permission on the kiosk session — including the clipboard-write and
   // display-capture allowances the main/AI sessions grant: an unattended screen runs third-party
   // content nobody is watching, so it must not be able to write the clipboard or record the
   // screen. Electron auto-approves when NO handler is registered (electron#12931), so both the
-  // check and the request handler must explicitly refuse.
-  wc.session.setPermissionCheckHandler(() => false)
-  wc.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  // check and the request handler must explicitly refuse. The ONE exception is 'fullscreen':
+  // customer dashboards start a presentation/demo mode with element.requestFullscreen(), which
+  // rejects while everything is denied. Granting it adds no window control — the real window is
+  // already kiosk + fullscreen + always-on-top, and the guard below re-asserts that posture on
+  // every HTML-fullscreen transition, so a page can never gain or drop real window state (the
+  // hidden test window has no posture at all and the guard ignores its transitions).
+  wc.session.setPermissionCheckHandler((_contents, permission) => permission === 'fullscreen')
+  wc.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'fullscreen'))
+  // Keep page-level (visual) pinch zoom off so a trackpad pinch arrives as a 'zoom-changed'
+  // event — i.e. LAYOUT zoom applied via setZoomFactor, like Chrome — and never reflows the
+  // page on its own. Visual zoom is disabled by default in Electron; this pins it.
+  void wc.setVisualZoomLevelLimits(1, 1).catch(() => { /* window may be torn down early */ })
 
   wc.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url) && !win.isDestroyed()) {
@@ -135,6 +268,23 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
   wc.on('will-navigate', (e, url) => {
     if (!/^https?:\/\//i.test(url)) e.preventDefault()
   })
+
+  // HTML fullscreen maps onto the window: once the permission above grants a page's
+  // element.requestFullscreen(), Chromium drives the window through the enter/leave transitions.
+  // Leaving HTML fullscreen on an already-kiosk window can drop the OS-level fullscreen/kiosk
+  // state with it (documented macOS behaviour) — i.e. a page's exitFullscreen() or a plain Esc
+  // inside the page would un-fullscreen the wall screen. Re-assert the kiosk posture on BOTH
+  // transitions so the page can flip HTML fullscreen without ever changing the window's state.
+  // The hidden test window never gets the posture back: its transitions are observed but
+  // deliberately ignored — no setFullScreen/setKiosk ever touches it (see the hidden option
+  // set in buildKioskWindowOptions).
+  const assertKioskPosture = (): void => {
+    if (hidden || win.isDestroyed()) return
+    if (!win.isFullScreen()) win.setFullScreen(true)
+    if (!win.isKiosk()) win.setKiosk(true)
+  }
+  wc.on('enter-html-full-screen', assertKioskPosture)
+  wc.on('leave-html-full-screen', assertKioskPosture)
 
   // ── Esc-held-for-2s exit gesture ────────────────────────────────────────────
   // Plain Esc taps reach the page (untouched) and do NOTHING to the window; only a HOLD of
@@ -162,7 +312,47 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
         .catch(() => { /* page navigating/gone — the hint dies with its document */ })
     }
   }
+
+  // ── browser-style zoom + monitoring-panel shortcuts ─────────────────────────
+  // Handled in before-input-event so they work without an application menu. Ctrl/Cmd (no
+  // Alt, no Shift) + '='/'+'/'NumpadAdd' zooms in, '-'/'NumpadSubtract' zooms out, '0'
+  // resets — key auto-repeat zooms repeatedly, exactly like a browser. Ctrl/Cmd + Alt + M
+  // toggles the monitoring panel (independent of allowZoom; Shift combos stay with the
+  // page — e.g. Cmd+Shift+M is common in web apps, so only one primary monitor shortcut
+  // exists). Handled combos are preventDefault'ed so the page never sees them.
+  let zoomEnabled = false
+  let zoomCommandCb: (direction: KioskZoomCommand, source: KioskZoomSource) => void = () => {}
+  let monitorToggleCb: () => void = () => {}
+  let appliedZoomFactor = 1
+
+  /** Map a keyboard input to a kiosk shortcut, or null when the page should keep it. */
+  const kioskShortcutOf = (input: { type: string; key: string; code: string; alt: boolean; control: boolean; meta: boolean; shift: boolean }): KioskZoomCommand | 'monitor' | null => {
+    if (input.type !== 'keyDown') return null
+    const mod = input.control || input.meta
+    if (!mod) return null
+    if (input.alt) {
+      // The monitor toggle keeps working with Shift held or not; Alt alone is the primary.
+      return input.key === 'm' || input.key === 'M' || input.code === 'KeyM' ? 'monitor' : null
+    }
+    if (input.shift) return null
+    if (input.key === '+' || input.key === '=' || input.code === 'NumpadAdd' || input.code === 'Equal') return 'in'
+    if (input.key === '-' || input.code === 'NumpadSubtract' || input.code === 'Minus') return 'out'
+    if (input.key === '0' || input.code === 'Numpad0' || input.code === 'Digit0') return 'reset'
+    return null
+  }
+
   wc.on('before-input-event', (event, input) => {
+    const shortcut = kioskShortcutOf(input)
+    if (shortcut === 'monitor') {
+      event.preventDefault()
+      monitorToggleCb()
+      return
+    }
+    if (shortcut !== null && zoomEnabled) {
+      event.preventDefault()
+      zoomCommandCb(shortcut, 'key')
+      return
+    }
     if (!escapeHoldEnabled || input.key !== 'Escape') return
     if (input.type === 'keyDown') {
       if (escapeHeld) return // key auto-repeat while held — the hold already runs
@@ -179,6 +369,14 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
       }, ESCAPE_HOLD_PROGRESS_MS)
     } else if (input.type === 'keyUp' && escapeHeld) {
       stopEscapeHold(true)
+    }
+  })
+
+  // Ctrl+wheel and trackpad pinch both arrive as 'zoom-changed' (direction only) once
+  // visual zoom is pinned off above; the entry rate-limits these into ~×1.1-per-150ms.
+  wc.on('zoom-changed', (_event, zoomDirection) => {
+    if (zoomEnabled && (zoomDirection === 'in' || zoomDirection === 'out')) {
+      zoomCommandCb(zoomDirection, 'wheel')
     }
   })
 
@@ -221,6 +419,21 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
     onEscapeHold: (cb) => {
       escapeCb = cb
     },
+    setZoomEnabled: (enabled) => {
+      zoomEnabled = enabled
+    },
+    onZoomCommand: (cb) => {
+      zoomCommandCb = cb
+    },
+    onMonitorToggle: (cb) => {
+      monitorToggleCb = cb
+    },
+    applyZoom: (factor) => {
+      if (!Number.isFinite(factor) || factor <= 0) return
+      appliedZoomFactor = factor
+      if (!win.isDestroyed()) wc.setZoomFactor(factor)
+    },
+    zoomFactor: () => appliedZoomFactor,
     destroy: () => {
       if (!win.isDestroyed()) win.destroy()
     },

@@ -22,6 +22,10 @@ function fakeManager() {
       calls.push({ op: 'reload', args: [id, reason] })
       return { success: true, summary: `kiosk ${id} reloaded` }
     }),
+    monitor: vi.fn((id: string, visible: boolean) => {
+      calls.push({ op: 'monitor', args: [id, visible] })
+      return { success: true, monitorVisible: visible, summary: `kiosk ${id} monitoring panel ${visible ? 'shown' : 'hidden'}` }
+    }),
     closeAll: vi.fn(),
   }
   return { manager: manager as unknown as KioskManager, calls, spies: manager }
@@ -69,7 +73,20 @@ describe('handleKioskOp dispatch routing', () => {
       login: null,
       hidden: false,
       showExit: true,
+      allowZoom: true,
     })
+  })
+
+  it('routes kiosk_monitor by id with a strict boolean visibility', async () => {
+    await handleKioskOp(h.manager, 'kiosk_monitor', { id: 'wall-1', visible: true })
+    expect(h.calls[0]).toEqual({ op: 'monitor', args: ['wall-1', true] })
+    await handleKioskOp(h.manager, 'kiosk_monitor', { id: 'wall-2', visible: false })
+    expect(h.calls[1]).toEqual({ op: 'monitor', args: ['wall-2', false] })
+    for (const bad of ['true', 1, null, undefined]) {
+      expect((await handleKioskOp(h.manager, 'kiosk_monitor', { id: 'wall-3', visible: bad })).success).toBe(false)
+    }
+    expect((await handleKioskOp(h.manager, 'kiosk_monitor', {})).success).toBe(false)
+    expect(h.spies.monitor).toHaveBeenCalledTimes(2)
   })
 
   it('routes close/status/reload by id', async () => {
@@ -183,6 +200,28 @@ describe('kiosk_open validation', () => {
     for (const bad of ['false', 0, 1, { showExit: true }]) {
       expect((await run(openBody({ showExit: bad }))).success).toBe(false)
       expect(String((await run(openBody({ showExit: bad }))).summary)).toContain('showExit must be a boolean')
+    }
+    expect(h.spies.open).not.toHaveBeenCalled()
+  })
+
+  it('defaults allowZoom to true and accepts an explicit boolean', async () => {
+    const absent = openBody()
+    delete absent.allowZoom
+    await run(absent) // absent → true (existing plugin/backend payloads keep zooming)
+    expect((h.calls[0].args[0] as KioskConfig).allowZoom).toBe(true)
+    await run(openBody({ allowZoom: null }))
+    expect((h.calls[1].args[0] as KioskConfig).allowZoom).toBe(true)
+    await run(openBody({ allowZoom: false }))
+    expect((h.calls[2].args[0] as KioskConfig).allowZoom).toBe(false)
+    await run(openBody({ allowZoom: true }))
+    expect((h.calls[3].args[0] as KioskConfig).allowZoom).toBe(true)
+  })
+
+  it('rejects non-boolean allowZoom values', async () => {
+    for (const bad of ['false', 0, 1, { allowZoom: true }]) {
+      const r = await run(openBody({ allowZoom: bad }))
+      expect(r.success).toBe(false)
+      expect(String(r.summary)).toContain('allowZoom must be a boolean')
     }
     expect(h.spies.open).not.toHaveBeenCalled()
   })

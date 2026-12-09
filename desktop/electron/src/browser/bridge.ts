@@ -1,11 +1,27 @@
 import { createServer, type Server } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
+import { app } from 'electron'
 import { genToken } from '../util/token'
 import type { BrowserSession } from './session'
 import { handleBrowserOp } from './handlers'
 import { BrowserSessionHub } from './session-hub'
 import { KioskManager } from '../kiosk/kiosk-manager'
 import { handleKioskOp } from '../kiosk/kiosk-ipc'
+import { createKioskWindow, systemLocale } from '../kiosk/kiosk-window'
+import { defaultKioskStateFile, KioskStateStore } from '../kiosk/kiosk-zoom'
+
+/**
+ * The persisted kiosk UI state (per-origin zoom factors, monitoring-panel visibility),
+ * rooted at the app's userData directory. null (no usable userData — bare test harness)
+ * degrades to session-only kiosk state instead of failing the bridge.
+ */
+function defaultKioskStore(): KioskStateStore | null {
+  try {
+    return new KioskStateStore(defaultKioskStateFile(app.getPath('userData')))
+  } catch {
+    return null
+  }
+}
 
 export interface BrowserBridge {
   port: number
@@ -41,7 +57,8 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
     const sessions = new BrowserSessionHub(session)
     // Kiosk windows (webkiosk plugin dashboard screens) ride the same bridge and queue;
     // their teardown is tied to the bridge so app quit / teardownShell destroys them.
-    const kiosks = new KioskManager()
+    // The store keeps per-origin zoom factors and monitoring visibility across restarts.
+    const kiosks = new KioskManager(createKioskWindow, systemLocale, defaultKioskStore())
     const server: Server = createServer((req, res) => {
       // CORS not needed (loopback only). Keep handlers tiny.
       // Same rebinding firewall as the backend's TokenAuthFilter: a website that rebinds its
@@ -67,7 +84,7 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
           const safeParams = params && typeof params === 'object' ? params as Record<string, unknown> : {}
           const operation = operationTail.then(async () => {
             const op = String(method)
-            if (op === 'kiosk_open' || op === 'kiosk_close' || op === 'kiosk_status' || op === 'kiosk_reload') {
+            if (op === 'kiosk_open' || op === 'kiosk_close' || op === 'kiosk_status' || op === 'kiosk_reload' || op === 'kiosk_monitor') {
               return handleKioskOp(kiosks, op, safeParams)
             }
             if (op === 'browser_contexts') return sessions.listContexts(safeParams)

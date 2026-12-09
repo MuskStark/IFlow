@@ -14,6 +14,8 @@ package fan.summer.fengyu.plugin.webkiosk;
  * @param lastReloadReason reason of the most recent reload
  * @param heapUsedMb       JavaScript heap currently used by the page, in MB
  * @param nodes            DOM nodes currently held by the page
+ * @param zoomFactor       effective layout zoom of the page content (1 = 100 %; the shell
+ *                         remembers it per site; older shells without the field report 1)
  * @param lastError        most recent guard/relaunch error reported by the shell
  */
 record KioskRuntime(
@@ -26,6 +28,7 @@ record KioskRuntime(
         String lastReloadReason,
         int heapUsedMb,
         long nodes,
+        double zoomFactor,
         String lastError) {
 
     static final String STATE_RUNNING = "running";
@@ -37,6 +40,6 @@ record KioskRuntime(
     static final String LOGGED_IN_UNKNOWN = "unknown";
 
     static KioskRuntime stopped() {
-        return new KioskRuntime(true, STATE_STOPPED, null, null, LOGGED_IN_UNKNOWN, 0, null, 0, 0, null);
+        return new KioskRuntime(true, STATE_STOPPED, null, null, LOGGED_IN_UNKNOWN, 0, null, 0, 0, 1.0, null);
     }
 }

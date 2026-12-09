@@ -73,6 +73,18 @@ The kiosk window uses a **persistent login partition owned by the desktop app**,
 
 Automatic login credentials live in the plugin's private data directory and are sent **only** inside `kiosk_open`'s `login` object when the window is opened. When automatic login is **on**, you cannot sign out inside the kiosk — the page is simply signed back in. To switch accounts, turn automatic login off first (saving while it is off, or checking "Clear the saved password", discards the stored password).
 
+### Zoom and the monitoring panel
+
+The kiosk window supports **browser-style page zoom**:
+
+- **Zoom in / out:** `Ctrl` (or `Cmd` on macOS) + `+` / `-`, including the numpad keys — multiplicative 10 % steps, clamped to 25 %–500 %;
+- **Reset:** `Ctrl/Cmd` + `0`;
+- **Continuous:** holding `Ctrl` while rolling the mouse wheel, or a trackpad pinch, zooms continuously (gesture events are coalesced to one step per ~150 ms so a flick does not overshoot).
+
+The zoom factor is **remembered per site** by the desktop app and survives page reloads, guard reloads, crash relaunches and app restarts; each change briefly shows a "110 %" indicator near the top-right. The exit overlay and the monitoring panel compensate for the zoom and keep a constant on-screen size. The kiosk opened through this panel always allows zooming; the desktop bridge's `kiosk_open` also accepts an optional `allowZoom:false` flag for deployments that need a fixed layout (the panel does not expose it).
+
+Pressing **`Ctrl/Cmd` + `Alt + M`** toggles a small **floating monitoring panel** pinned to the kiosk's top-left corner. While visible it refreshes every second with the run state, the current page host (full URL in the tooltip), memory and DOM usage with colour-coded bars (amber at ≥ 75 %, red at ≥ 90 % of the configured limits), the reload count, the last reload reason, the time since the last reload and the current zoom. Its on/off state is remembered across kiosk closes and app restarts, and nothing is sampled while it is hidden. The panel is shown only on real pages — while the built-in error page is up, that page itself is the status surface, and the panel returns together with the dashboard. The toggle lives on the display itself: the backend kiosk broker forwards only the fixed `kiosk_open` / `kiosk_close` / `kiosk_status` / `kiosk_reload` op family, so the panel cannot be switched remotely (the desktop bridge has a `kiosk_monitor {id, visible}` op for callers that reach the shell directly).
+
 ### Fullscreen and the watchdog
 
 The window is always fullscreen. When the shell observes the window gone or its page crashed, the watchdog reopens it — automatic re-open is on by default (`autoRelaunch`). The right way to stop a kiosk is **Stop** in the plugin panel; the login partition is kept for the next start.
@@ -120,6 +132,7 @@ The panel polls `status` every ~3 s while it is visible:
 | `loggedIn` | `yes` \| `no` \| `unknown` — the login state of the kiosk page. |
 | Memory | `heapUsedMb` against the configured `heapLimitMb`. |
 | `nodes` | DOM nodes currently held, against the configured `nodeLimit`. |
+| `zoomFactor` | Effective page zoom (1 = 100 %) — changes with the shortcuts above and is remembered per site. |
 | `reloadCount` | Reloads performed by the shell for this kiosk (automatic + manual). |
 | `lastReloadReason` | Reason of the most recent reload, e.g. `heap`, `nodes`, `session` (the timed reload), `manual`, `crash`. |
 | `lastError` | Most recent guard/relaunch error reported by the shell (or the last broker failure). |

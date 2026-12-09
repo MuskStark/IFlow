@@ -19,6 +19,7 @@ import {
   reloadReasonKey,
   usageLevel,
   usagePercent,
+  zoomPercent,
   type KioskForm,
 } from './kioskState'
 
@@ -123,6 +124,18 @@ const lastReloadText = computed(() => {
   if (!reasonKey) return t('wk.facts.never')
   return t(reasonKey)
 })
+
+// Effective page zoom on the kiosk display (1 = 100 %), reported additively by the shell.
+const zoomText = computed(() => `${zoomPercent(status.value?.zoomFactor)}%`)
+
+/** The fixed shortcut list shown under the status card (same keys as the kiosk window). */
+const shortcuts = computed(() => [
+  { label: t('wk.shortcuts.zoomIn'), keys: t('wk.shortcuts.zoomInKeys') },
+  { label: t('wk.shortcuts.zoomOut'), keys: t('wk.shortcuts.zoomOutKeys') },
+  { label: t('wk.shortcuts.reset'), keys: t('wk.shortcuts.resetKeys') },
+  { label: t('wk.shortcuts.monitor'), keys: t('wk.shortcuts.monitorKeys') },
+  { label: t('wk.shortcuts.exit'), keys: t('wk.shortcuts.exitKeys') },
+])
 
 function errorMessage(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -371,6 +384,10 @@ onBeforeUnmount(() => {
                 <span class="wk-row-label">{{ t('wk.facts.lastReload') }}</span>
                 <span class="wk-fact-value">{{ lastReloadText }}</span>
               </div>
+              <div class="wk-fact" data-fact="zoom">
+                <span class="wk-row-label">{{ t('wk.facts.zoom') }}</span>
+                <span class="wk-fact-value">{{ zoomText }}</span>
+              </div>
             </div>
 
             <v-alert
@@ -550,6 +567,19 @@ onBeforeUnmount(() => {
           </template>
         </v-card-text>
       </v-card>
+
+      <v-card variant="outlined" rounded="lg" class="wk-card">
+        <v-card-text>
+          <h2 class="fy-section-title">{{ t('wk.shortcuts.cardTitle') }}</h2>
+          <div class="wk-shortcuts" data-block="shortcuts">
+            <div v-for="entry in shortcuts" :key="entry.label" class="wk-shortcut">
+              <span class="wk-shortcut-label">{{ entry.label }}</span>
+              <code class="wk-shortcut-keys">{{ entry.keys }}</code>
+            </div>
+          </div>
+          <p class="wk-caption">{{ t('wk.shortcuts.note') }}</p>
+        </v-card-text>
+      </v-card>
     </FyPluginPage>
   </FyPluginShell>
 </template>
@@ -654,6 +684,34 @@ onBeforeUnmount(() => {
   font-size: 0.875rem;
   font-weight: 560;
   overflow-wrap: anywhere;
+}
+
+.wk-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.wk-shortcut {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wk-shortcut-label {
+  min-width: 0;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.wk-shortcut-keys {
+  flex: 0 0 auto;
+  color: rgb(var(--v-theme-primary));
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+  white-space: nowrap;
 }
 
 .wk-last-error { margin-top: 14px; }

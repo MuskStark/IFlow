@@ -58,7 +58,7 @@ class WebKioskHandlersTest {
                 20, 90, true, true, "alice", "pw1", false, "#user", "#pass", "#go", null), null);
 
         broker.next = new KioskRuntime(true, "running", "https://dash.example.com/screen", "Dash",
-                "yes", 0, null, 120, 50_000, null);
+                "yes", 0, null, 120, 50_000, 1.25, null);
         var status = handlers.start(new StartInput(null), null);
 
         assertEquals(1, broker.opens.size(), "exactly one kiosk_open expected");
@@ -80,6 +80,7 @@ class WebKioskHandlersTest {
         assertEquals("running", status.state());
         assertEquals("Dash", status.title());
         assertEquals("yes", status.loggedIn());
+        assertEquals(1.25, status.zoomFactor(), 1e-9, "the additive shell zoom field reaches the panel");
         assertEquals(2048, status.config().heapLimitMb());
     }
 
@@ -101,18 +102,18 @@ class WebKioskHandlersTest {
         broker.next = KioskRuntime.stopped();
         handlers.start(new StartInput(null), null);
 
-        broker.next = new KioskRuntime(true, "stopped", null, null, "unknown", 3, "manual", 0, 0, null);
+        broker.next = new KioskRuntime(true, "stopped", null, null, "unknown", 3, "manual", 0, 0, 1.0, null);
         assertTrue(handlers.stop(null, null).success());
         assertEquals(1, broker.closes.size());
         assertEquals(KioskManager.KIOSK_ID, broker.closes.get(0));
 
-        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 4, "manual", 10, 10, null);
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 4, "manual", 10, 10, 1.1, null);
         var reload = handlers.reload(new ReloadInput("  "), null);
         assertTrue(reload.success());
         assertEquals("manual", broker.reloads.get(0).reason());
         assertEquals(4, reload.reloadCount());
 
-        broker.next = new KioskRuntime(true, "restarting", "https://a.example/", "A", "no", 5, "crash", 10, 10, "window gone");
+        broker.next = new KioskRuntime(true, "restarting", "https://a.example/", "A", "no", 5, "crash", 10, 10, 1.0, "window gone");
         var status = handlers.status(null, null);
         assertEquals("restarting", status.state());
         assertFalse(status.running());
@@ -127,7 +128,7 @@ class WebKioskHandlersTest {
         WebKioskRpcHandlers handlers = handlers();
         handlers.saveSettings(save("https://a.example/"), null);
 
-        broker.next = new KioskRuntime(true, "running", null, null, "unknown", 0, null, 0, 0, null);
+        broker.next = new KioskRuntime(true, "running", null, null, "unknown", 0, null, 0, 0, 1.0, null);
         var status = handlers.status(null, null);
 
         assertEquals("https://a.example/", status.config().url(), "config comes from the saved settings");
@@ -191,7 +192,7 @@ class WebKioskHandlersTest {
         WebKioskRpcHandlers handlers = handlers();
         handlers.saveSettings(saveWithLogin("https://a.example/", true, "alice", "top-secret"), null);
 
-        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "yes", 1, "manual", 1, 1, null);
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "yes", 1, "manual", 1, 1, 1.0, null);
         var started = handlers.start(new StartInput(null), null);
         var status = handlers.status(null, null);
         var settings = handlers.getSettings(null, null);

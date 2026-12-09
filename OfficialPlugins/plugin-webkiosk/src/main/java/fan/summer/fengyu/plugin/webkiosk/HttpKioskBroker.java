@@ -29,7 +29,8 @@ import java.util.function.Supplier;
  * Business outcomes answer HTTP 200 with the envelope {@code {success, summary, code?, ...state}} —
  * {@code code} {@code DESKTOP_UNAVAILABLE} / {@code BRIDGE_UNAVAILABLE} mean no desktop shell is
  * attached; a success answer carries the kiosk snapshot ({@code state, url, title, loggedIn,
- * reloadCount, lastReloadReason, heapUsedMb, nodes, lastError}). Auth/routing failures use 401/404.
+ * reloadCount, lastReloadReason, heapUsedMb, nodes, zoomFactor, lastError}). Auth/routing
+ * failures use 401/404.
  *
  * <p>Endpoint and credential come from the worker environment (the host injects both into every
  * worker — see the host-side {@code PluginKioskProtocol}; these names must match it exactly):
@@ -246,6 +247,7 @@ final class HttpKioskBroker implements KioskBroker {
                 stringOrNull(json, "lastReloadReason"),
                 (int) numberOr(json, "heapUsedMb", 0L),
                 numberOr(json, "nodes", 0L),
+                doubleOr(json, "zoomFactor", 1.0),
                 stringOrNull(json, "lastError"));
     }
 
@@ -268,6 +270,18 @@ final class HttpKioskBroker implements KioskBroker {
         }
         try {
             return json.get(member).getAsLong();
+        } catch (NumberFormatException malformed) {
+            return fallback;
+        }
+    }
+
+    /** Fractional fields (the additive zoom factor) parse defensively like the counters. */
+    private static double doubleOr(JsonObject json, String member, double fallback) {
+        if (!json.has(member) || json.get(member).isJsonNull()) {
+            return fallback;
+        }
+        try {
+            return json.get(member).getAsDouble();
         } catch (NumberFormatException malformed) {
             return fallback;
         }

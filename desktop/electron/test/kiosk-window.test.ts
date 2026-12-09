@@ -9,7 +9,21 @@ const captured = vi.hoisted(() => {
     windowOptions: null as Record<string, unknown> | null,
     alwaysOnTop: null as { level: string; value: boolean } | null,
     focused: 0,
+    shown: 0,
+    showInactive: 0,
+    moveTop: 0,
     destroyed: 0,
+    /** The fake reports visibility from this flag (derived from `show` on construction). */
+    visible: false,
+    /** Test overrides simulating a window that misreports its state despite its options. */
+    visibleOverride: null as boolean | null,
+    windowStateOverride: null as { fullScreen: boolean; kiosk: boolean } | null,
+    windowState: { fullScreen: true, kiosk: true },
+    fullScreenSet: [] as boolean[],
+    kioskSet: [] as boolean[],
+    /** Fake display list for the hidden window's off-screen origin computation. */
+    screenDisplays: [] as Array<{ bounds: { x: number; y: number; width: number; height: number } }>,
+    getAllDisplays: vi.fn((): Array<{ bounds: { x: number; y: number; width: number; height: number } }> => state.screenDisplays),
     loadURL: vi.fn(async (_url?: string) => undefined),
     executeJavaScript: vi.fn(async () => null),
     reload: vi.fn(),
@@ -23,9 +37,13 @@ const captured = vi.hoisted(() => {
     sendInputEvent: vi.fn(),
     openHandler: null as ((details: { url: string }) => { action: string }) | null,
     wcEvents: {} as Record<string, (...args: never[]) => void>,
-    permissionCheck: null as ((permission: string) => boolean) | null,
-    permissionRequest: null as ((permission: string) => void) | null,
+    permissionCheck: null as
+      ((_contents: unknown, permission: string, requestingOrigin: string, details: unknown) => boolean) | null,
+    permissionRequest: null as
+      ((_contents: unknown, permission: string, callback: (allow: boolean) => void, details: unknown) => void) | null,
     shellOpenExternal: vi.fn(),
+    visualZoomLimits: null as { min: number; max: number } | null,
+    zoomFactor: 1,
   }
   return state
 })
@@ -34,15 +52,40 @@ vi.mock('electron', () => ({
   shell: { openExternal: captured.shellOpenExternal },
   session: { defaultSession: {} },
   app: { getAppMetrics: vi.fn(() => captured.appMetrics) },
+  screen: { getAllDisplays: captured.getAllDisplays },
   BrowserWindow: vi.fn().mockImplementation(function (options: Record<string, unknown>) {
     captured.windowOptions = options
     captured.openHandler = null
+    captured.visualZoomLimits = null
+    captured.zoomFactor = 1
+    // Like Electron: the constructor's fullscreen/kiosk/show options are observable
+    // immediately through isFullScreen()/isKiosk()/isVisible(). Overrides simulate a
+    // window that misreports its state despite its (hidden) options.
+    captured.windowState = captured.windowStateOverride
+      ?? { fullScreen: options.fullscreen === true, kiosk: options.kiosk === true }
+    captured.visible = captured.visibleOverride ?? options.show === true
+    captured.fullScreenSet = []
+    captured.kioskSet = []
     for (const k of Object.keys(captured.wcEvents)) delete captured.wcEvents[k]
     return {
       isDestroyed: vi.fn(() => captured.destroyed > 0),
       destroy: vi.fn(() => { captured.destroyed += 1 }),
       setAlwaysOnTop: vi.fn((value: boolean, level: string) => { captured.alwaysOnTop = { value, level } }),
       focus: vi.fn(() => { captured.focused += 1 }),
+      show: vi.fn(() => { captured.shown += 1 }),
+      showInactive: vi.fn(() => { captured.showInactive += 1 }),
+      moveTop: vi.fn(() => { captured.moveTop += 1 }),
+      isVisible: vi.fn(() => captured.visible),
+      isFullScreen: vi.fn(() => captured.windowState.fullScreen),
+      setFullScreen: vi.fn((flag: boolean) => {
+        captured.windowState.fullScreen = flag
+        captured.fullScreenSet.push(flag)
+      }),
+      isKiosk: vi.fn(() => captured.windowState.kiosk),
+      setKiosk: vi.fn((flag: boolean) => {
+        captured.windowState.kiosk = flag
+        captured.kioskSet.push(flag)
+      }),
       on: vi.fn(),
       webContents: {
         loadURL: captured.loadURL,
@@ -52,26 +95,46 @@ vi.mock('electron', () => ({
         getTitle: captured.getTitle,
         getOSProcessId: captured.getOSProcessId,
         sendInputEvent: captured.sendInputEvent,
+        setZoomFactor: vi.fn((factor: number) => { captured.zoomFactor = factor }),
+        setVisualZoomLevelLimits: vi.fn((min: number, max: number) => {
+          captured.visualZoomLimits = { min, max }
+          return Promise.resolve()
+        }),
         on: vi.fn((evt: string, fn: (...args: never[]) => void) => { captured.wcEvents[evt] = fn }),
         setWindowOpenHandler: vi.fn((fn: (details: { url: string }) => { action: string }) => {
           captured.openHandler = fn
         }),
         session: {
-          setPermissionCheckHandler: vi.fn((fn: (permission: string) => boolean) => { captured.permissionCheck = fn }),
-          setPermissionRequestHandler: vi.fn((fn: (permission: string) => void) => { captured.permissionRequest = fn }),
+          setPermissionCheckHandler: vi.fn((fn: NonNullable<typeof captured.permissionCheck>) => { captured.permissionCheck = fn }),
+          setPermissionRequestHandler: vi.fn((fn: NonNullable<typeof captured.permissionRequest>) => { captured.permissionRequest = fn }),
         },
       },
     }
   }),
 }))
 
-import { createKioskWindow } from '../src/kiosk/kiosk-window'
+import { createKioskWindow, buildKioskWindowOptions, HIDDEN_KIOSK_VISIBLE_ABORT_MESSAGE } from '../src/kiosk/kiosk-window'
 
 beforeEach(() => {
   captured.windowOptions = null
   captured.alwaysOnTop = null
   captured.focused = 0
+  captured.shown = 0
+  captured.showInactive = 0
+  captured.moveTop = 0
   captured.destroyed = 0
+  captured.visible = false
+  captured.visibleOverride = null
+  captured.windowStateOverride = null
+  captured.windowState = { fullScreen: true, kiosk: true }
+  captured.screenDisplays = [
+    { bounds: { x: 0, y: 0, width: 2560, height: 1440 } },
+    { bounds: { x: 2560, y: 0, width: 1920, height: 1080 } },
+  ]
+  captured.getAllDisplays.mockClear()
+  captured.getAllDisplays.mockImplementation(() => captured.screenDisplays)
+  captured.fullScreenSet = []
+  captured.kioskSet = []
   captured.loadURL.mockClear()
   captured.executeJavaScript.mockClear()
   captured.reload.mockClear()
@@ -101,18 +164,31 @@ describe('createKioskWindow window posture', () => {
     expect(captured.focused).toBe(1)
   })
 
-  it('creates the test-hook window with show:false and the identical posture when hidden', () => {
+  it('creates the hidden test window with NO surfacing posture: no kiosk/fullscreen/always-on-top, show:false, off-screen', () => {
     const handle = createKioskWindow('wall-1', true)
     void handle
-    expect(captured.windowOptions).toMatchObject({
-      kiosk: true,
-      fullscreen: true,
-      alwaysOnTop: true,
-      frame: false,
-      show: false,
-    })
-    const webPreferences = captured.windowOptions?.webPreferences as Record<string, unknown>
-    expect(webPreferences).toMatchObject({ sandbox: true, contextIsolation: true })
+    const o = captured.windowOptions
+    // On macOS kiosk:true / fullscreen:true in the constructor override show:false, so the
+    // hidden hook must drop the flags entirely — belt-and-braces asserted literally here.
+    expect(o?.kiosk).toBe(false)
+    expect(o?.fullscreen).toBe(false)
+    expect(o?.alwaysOnTop).toBe(false)
+    expect(o?.show).toBe(false)
+    expect(o?.skipTaskbar).toBe(true)
+    expect(o?.focusable).toBe(false)
+    expect(o?.frame).toBe(false)
+    // Off-screen: right of the rightmost display edge (2560+1920) + margin, below the
+    // deepest bottom edge (1440) + margin — from the fake screen.getAllDisplays().
+    expect(o?.x).toBe(4480 + 10_000)
+    expect(o?.y).toBe(1440 + 10_000)
+    // A sane page size so polling/layout still behave like the real window.
+    expect(o?.width).toBe(1280)
+    expect(o?.height).toBe(800)
+    // The real-mode posture calls never happen on a hidden window.
+    expect(captured.alwaysOnTop).toBeNull()
+    expect(captured.focused).toBe(0)
+    const webPreferences = o?.webPreferences as Record<string, unknown>
+    expect(webPreferences).toMatchObject({ sandbox: true, contextIsolation: true, backgroundThrottling: false })
   })
 
   it('puts the kiosk on its own persistent partition, sandboxed, with NO preload', () => {
@@ -136,16 +212,104 @@ describe('createKioskWindow window posture', () => {
     expect(webPreferences.partition).toBe('persist:fengyu-kiosk-lobby_lobby_.._x')
   })
 
-  it('registers default-deny permission handlers on the partition session', () => {
+  it('registers permission handlers that deny everything except fullscreen', () => {
     const handle = createKioskWindow('wall-1')
     void handle
     expect(captured.permissionCheck).not.toBeNull()
     expect(captured.permissionRequest).not.toBeNull()
-    // Deny EVERYTHING on a kiosk — including the clipboard-write and display-capture
+    // Deny EVERYTHING on a kiosk except 'fullscreen' (presentation/demo mode via
+    // element.requestFullscreen) — including the clipboard-write and display-capture
     // allowances the main/AI sessions grant. Unattended third-party content.
-    for (const permission of ['geolocation', 'media', 'clipboard-sanitized-write', 'display-capture', 'notifications', 'fullscreen']) {
-      expect(captured.permissionCheck!(permission)).toBe(false)
+    const denied = [
+      'geolocation', 'media', 'mediaKeySystem', 'clipboard-sanitized-write', 'display-capture',
+      'notifications', 'pointerLock', 'window-management', 'accessibility-events', 'idle-detection',
+    ]
+    const origin = 'https://kiosk.example.com/'
+    for (const permission of denied) {
+      expect(captured.permissionCheck!(null, permission, origin, {})).toBe(false)
     }
+    expect(captured.permissionCheck!(null, 'fullscreen', origin, {})).toBe(true)
+
+    const granted: Array<{ permission: string; allow: boolean }> = []
+    const request = (permission: string): void => {
+      captured.permissionRequest!(null, permission, (allow) => granted.push({ permission, allow }), {})
+    }
+    for (const permission of denied) request(permission)
+    request('fullscreen')
+    expect(granted).toEqual([
+      ...denied.map((permission) => ({ permission, allow: false })),
+      { permission: 'fullscreen', allow: true },
+    ])
+  })
+})
+
+describe('createKioskWindow hidden test hook (can never surface)', () => {
+  it('builds two explicit option sets; the hidden set carries no fullscreen-ish flag', () => {
+    const sets = buildKioskWindowOptions('wall-1')
+    expect(sets.real).toMatchObject({ kiosk: true, fullscreen: true, alwaysOnTop: true, show: true })
+    for (const flag of ['kiosk', 'fullscreen', 'alwaysOnTop'] as const) {
+      expect(sets.hidden[flag]).toBeFalsy()
+    }
+    expect(sets.hidden.show).toBe(false)
+    // Identical security posture in both sets.
+    const realPrefs = sets.real.webPreferences as Record<string, unknown>
+    const hiddenPrefs = sets.hidden.webPreferences as Record<string, unknown>
+    expect(realPrefs.partition).toBe('persist:fengyu-kiosk-wall-1')
+    expect(hiddenPrefs.partition).toBe(realPrefs.partition)
+    expect(hiddenPrefs.sandbox).toBe(true)
+    expect(hiddenPrefs.contextIsolation).toBe(true)
+    expect(hiddenPrefs).not.toHaveProperty('preload')
+  })
+
+  it('destroys a hidden window that reports visible right after creation and aborts with the fixed error', () => {
+    captured.visibleOverride = true
+    expect(() => createKioskWindow('wall-1', true)).toThrow(HIDDEN_KIOSK_VISIBLE_ABORT_MESSAGE)
+    expect(captured.destroyed).toBe(1)
+    expect(captured.focused).toBe(0)
+    expect(captured.shown).toBe(0)
+    expect(captured.alwaysOnTop).toBeNull()
+  })
+
+  it('aborts when a hidden window reports fullscreen or kiosk posture even while invisible', () => {
+    captured.windowStateOverride = { fullScreen: true, kiosk: false }
+    expect(() => createKioskWindow('wall-1', true)).toThrow(HIDDEN_KIOSK_VISIBLE_ABORT_MESSAGE)
+    captured.windowStateOverride = { fullScreen: false, kiosk: true }
+    expect(() => createKioskWindow('wall-1', true)).toThrow(HIDDEN_KIOSK_VISIBLE_ABORT_MESSAGE)
+    expect(captured.destroyed).toBe(2)
+  })
+
+  it('falls back to a fixed far off-screen origin when the screen API is not ready', () => {
+    captured.getAllDisplays.mockImplementation(() => { throw new Error('screen API unavailable before app ready') })
+    const handle = createKioskWindow('wall-1', true)
+    void handle
+    expect(captured.windowOptions?.x).toBe(-32_000)
+    expect(captured.windowOptions?.y).toBe(-32_000)
+  })
+
+  it('never surfaces the hidden window across HTML-fullscreen transitions and load/crash events', () => {
+    const handle = createKioskWindow('wall-1', true)
+    // Fire every event class the entry listens to; none of them may surface the window.
+    const fire = (evt: string, ...args: unknown[]): void => {
+      const handler = captured.wcEvents[evt] as unknown as ((...a: unknown[]) => void) | undefined
+      handler?.(...args)
+    }
+    captured.windowState = { fullScreen: false, kiosk: false } // as if the posture had been lost
+    fire('enter-html-full-screen', {})
+    fire('leave-html-full-screen', {})
+    fire('did-finish-load')
+    fire('did-fail-load', {}, -105, 'net::ERR_NAME_NOT_RESOLVED', 'https://kiosk.example.com/', true)
+    fire('did-navigate', {}, 'https://kiosk.example.com/next')
+    fire('render-process-gone', {}, { reason: 'crashed' })
+    fire('zoom-changed', {}, 'in')
+    expect(captured.fullScreenSet).toEqual([])
+    expect(captured.kioskSet).toEqual([])
+    expect(captured.focused).toBe(0)
+    expect(captured.shown).toBe(0)
+    expect(captured.showInactive).toBe(0)
+    expect(captured.moveTop).toBe(0)
+    expect(captured.alwaysOnTop).toBeNull()
+    expect(captured.destroyed).toBe(0)
+    void handle
   })
 })
 
@@ -183,6 +347,58 @@ describe('kiosk window navigation guards', () => {
     const allowed = vi.fn()
     willNavigate!({ preventDefault: allowed }, 'http://other.example.com/')
     expect(allowed).not.toHaveBeenCalled()
+  })
+})
+
+describe('kiosk window HTML fullscreen posture', () => {
+  /** Fire one of the webContents HTML-fullscreen transitions (granted via the permission). */
+  const fireHtmlFullscreen = (evt: 'enter-html-full-screen' | 'leave-html-full-screen'): void => {
+    const handler = captured.wcEvents[evt] as ((e: unknown) => void) | undefined
+    expect(handler).toBeDefined()
+    handler?.({})
+  }
+
+  it('observes both HTML fullscreen transitions (enter + leave)', () => {
+    createKioskWindow('wall-1')
+    expect(captured.wcEvents['enter-html-full-screen']).toBeDefined()
+    expect(captured.wcEvents['leave-html-full-screen']).toBeDefined()
+  })
+
+  it('re-asserts kiosk + fullscreen when a page exits HTML fullscreen (Esc in the page)', () => {
+    createKioskWindow('wall-1')
+    // The macOS mapping: leaving HTML fullscreen on an already-fullscreen kiosk window can
+    // drop the OS-level fullscreen/kiosk state with it. The fake simulates that aftermath:
+    // by the time the event fires, the window reports neither fullscreen nor kiosk.
+    captured.windowState = { fullScreen: false, kiosk: false }
+    fireHtmlFullscreen('leave-html-full-screen')
+    expect(captured.fullScreenSet).toEqual([true])
+    expect(captured.kioskSet).toEqual([true])
+    expect(captured.windowState).toEqual({ fullScreen: true, kiosk: true })
+  })
+
+  it('re-asserts the same posture on enter when the window already lost it', () => {
+    createKioskWindow('wall-1')
+    captured.windowState = { fullScreen: false, kiosk: false }
+    fireHtmlFullscreen('enter-html-full-screen')
+    expect(captured.fullScreenSet).toEqual([true])
+    expect(captured.kioskSet).toEqual([true])
+  })
+
+  it('is a no-op while the kiosk posture already holds (no flicker, no redundant calls)', () => {
+    createKioskWindow('wall-1')
+    fireHtmlFullscreen('enter-html-full-screen')
+    fireHtmlFullscreen('leave-html-full-screen')
+    expect(captured.fullScreenSet).toEqual([])
+    expect(captured.kioskSet).toEqual([])
+  })
+
+  it('ignores the transitions on a destroyed window', () => {
+    const handle = createKioskWindow('wall-1')
+    handle.destroy()
+    fireHtmlFullscreen('leave-html-full-screen')
+    fireHtmlFullscreen('enter-html-full-screen')
+    expect(captured.fullScreenSet).toEqual([])
+    expect(captured.kioskSet).toEqual([])
   })
 })
 
@@ -260,6 +476,115 @@ describe('kiosk window load failure / navigation surface', () => {
     expect(script).toContain("__fengyuKioskAction = 'exit'")
     expect(script).toContain('__fengyuKioskEscHint')
     expect(script).toContain('Release to cancel')
+  })
+})
+
+describe('kiosk window zoom + monitor shortcuts', () => {
+  /** The shared before-input-event handler; `input` mirrors Electron's Input shape. */
+  const fireKey = (
+    input: { type: string; key: string; code?: string; control?: boolean; meta?: boolean; alt?: boolean; shift?: boolean },
+  ): { preventDefault: () => void; prevented: boolean } => {
+    const handler = captured.wcEvents['before-input-event'] as
+      | ((e: { preventDefault: () => void }, input: Record<string, unknown>) => void)
+      | undefined
+    const prevented = { current: false }
+    handler?.({ preventDefault: () => { prevented.current = true } }, {
+      code: '', control: false, meta: false, alt: false, shift: false, isAutoRepeat: false,
+      ...input,
+    })
+    return { preventDefault: () => {}, get prevented() { return prevented.current } }
+  }
+
+  const fireZoomChanged = (direction: 'in' | 'out'): void => {
+    const handler = captured.wcEvents['zoom-changed'] as ((e: unknown, dir: string) => void) | undefined
+    handler?.({}, direction)
+  }
+
+  it('pins visual zoom off so pinch arrives as zoom-changed (layout zoom, like Chrome)', () => {
+    createKioskWindow('wall-1')
+    expect(captured.visualZoomLimits).toEqual({ min: 1, max: 1 })
+  })
+
+  it('Ctrl/Cmd + =/+ and numpad variants zoom in; Ctrl/Cmd + - and numpad zoom out', () => {
+    const handle = createKioskWindow('wall-1')
+    handle.setZoomEnabled(true)
+    const commands: Array<[string, string]> = []
+    handle.onZoomCommand((direction, source) => commands.push([direction, source]))
+
+    expect(fireKey({ type: 'keyDown', key: '=', control: true }).prevented).toBe(true)
+    expect(fireKey({ type: 'keyDown', key: '+', meta: true }).prevented).toBe(true)
+    expect(fireKey({ type: 'keyDown', key: '+', code: 'NumpadAdd', control: true }).prevented).toBe(true)
+    expect(fireKey({ type: 'keyDown', key: '-', code: 'NumpadSubtract', control: true }).prevented).toBe(true)
+    expect(fireKey({ type: 'keyDown', key: '-', control: true }).prevented).toBe(true)
+    expect(commands).toEqual([
+      ['in', 'key'], ['in', 'key'], ['in', 'key'], ['out', 'key'], ['out', 'key'],
+    ])
+  })
+
+  it('Ctrl/Cmd + 0 resets, key auto-repeat keeps stepping, keyUp is ignored', () => {
+    const handle = createKioskWindow('wall-1')
+    handle.setZoomEnabled(true)
+    const commands: string[] = []
+    handle.onZoomCommand((direction) => commands.push(direction))
+    expect(fireKey({ type: 'keyDown', key: '0', control: true }).prevented).toBe(true)
+    expect(fireKey({ type: 'keyDown', key: '0', code: 'Numpad0', meta: true }).prevented).toBe(true)
+    expect(commands).toEqual(['reset', 'reset'])
+
+    // Auto-repeat (held key) zooms repeatedly, like a browser.
+    const repeat = { type: 'keyDown', key: '=', control: true, isAutoRepeat: true }
+    expect(fireKey(repeat).prevented).toBe(true)
+    expect(commands).toEqual(['reset', 'reset', 'in'])
+
+    // keyUp of the same combo does nothing and is not swallowed.
+    expect(fireKey({ type: 'keyUp', key: '=', control: true }).prevented).toBe(false)
+    expect(commands).toEqual(['reset', 'reset', 'in'])
+  })
+
+  it('plain keys, Alt and Shift combos stay with the page (no preventDefault)', () => {
+    const handle = createKioskWindow('wall-1')
+    handle.setZoomEnabled(true)
+    const commands: string[] = []
+    handle.onZoomCommand((direction) => commands.push(direction))
+    expect(fireKey({ type: 'keyDown', key: '=', control: false }).prevented).toBe(false)
+    expect(fireKey({ type: 'keyDown', key: 'm', alt: true, control: true }).prevented).toBe(true) // monitor
+    expect(fireKey({ type: 'keyDown', key: '=', alt: true, control: true }).prevented).toBe(false)
+    expect(fireKey({ type: 'keyDown', key: '=', shift: true, control: true }).prevented).toBe(false)
+    expect(commands).toEqual([])
+    // And the monitor shortcut fired exactly once from the Alt combo above.
+    const toggles: number[] = []
+    handle.onMonitorToggle(() => toggles.push(1))
+    fireKey({ type: 'keyDown', key: 'm', code: 'KeyM', meta: true, alt: true })
+    expect(toggles).toHaveLength(1)
+  })
+
+  it('disabled zoom (allowZoom:false) lets the keys fall through to the page', () => {
+    const handle = createKioskWindow('wall-1')
+    handle.setZoomEnabled(false)
+    const commands: string[] = []
+    handle.onZoomCommand((direction) => commands.push(direction))
+    expect(fireKey({ type: 'keyDown', key: '=', control: true }).prevented).toBe(false)
+    expect(commands).toEqual([])
+    fireZoomChanged('in') // wheel/pinch while disabled: ignored too
+    expect(commands).toEqual([])
+  })
+
+  it('Ctrl+wheel and trackpad pinch arrive as zoom-changed and are forwarded', () => {
+    const handle = createKioskWindow('wall-1')
+    handle.setZoomEnabled(true)
+    const commands: Array<[string, string]> = []
+    handle.onZoomCommand((direction, source) => commands.push([direction, source]))
+    fireZoomChanged('in')
+    fireZoomChanged('out')
+    expect(commands).toEqual([['in', 'wheel'], ['out', 'wheel']])
+  })
+
+  it('applyZoom drives setZoomFactor and zoomFactor() reports the applied factor', () => {
+    const handle = createKioskWindow('wall-1')
+    expect(handle.zoomFactor()).toBe(1)
+    handle.applyZoom(1.21)
+    expect(handle.zoomFactor()).toBe(1.21)
+    handle.applyZoom(0) // non-factors are ignored
+    expect(handle.zoomFactor()).toBe(1.21)
   })
 })
 

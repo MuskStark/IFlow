@@ -166,6 +166,7 @@ public final class KioskManager {
                 rt == null ? KioskRuntime.LOGGED_IN_UNKNOWN : loggedIn(rt.loggedIn()),
                 rt == null ? 0 : rt.heapUsedMb(),
                 (int) (rt == null ? 0L : rt.nodes()),
+                rt == null ? 1.0 : rt.zoomFactor(),
                 rt == null ? 0 : rt.reloadCount(),
                 rt == null ? null : rt.lastReloadReason(),
                 error,

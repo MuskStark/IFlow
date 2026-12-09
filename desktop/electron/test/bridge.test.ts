@@ -119,6 +119,23 @@ describe('startBrowserBridge', () => {
     expect(kioskCloseAll).toHaveBeenCalledTimes(1)
   })
 
+  it('routes the additive kiosk_monitor op to the kiosk dispatcher too', async () => {
+    bridge = await startBrowserBridge({} as never)
+    handleKioskOp.mockResolvedValue({ success: true, monitorVisible: true, summary: 'kiosk wall-1 monitoring panel shown' })
+    const res = await fetch(`http://127.0.0.1:${bridge!.port}/invoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Browser-Token': bridge!.token },
+      body: JSON.stringify({ method: 'kiosk_monitor', params: { id: 'wall-1', visible: true } }),
+    })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json).toMatchObject({ success: true, monitorVisible: true })
+    expect(handleKioskOp).toHaveBeenCalledTimes(1)
+    expect(String(handleKioskOp.mock.calls[0][1])).toBe('kiosk_monitor')
+    expect(handleKioskOp.mock.calls[0][2]).toEqual({ id: 'wall-1', visible: true })
+    expect(handleBrowserOp).not.toHaveBeenCalled()
+  })
+
   it('honours a pinned port and token from opts', async () => {
     const port = await freePort()
     const token = 'zf-fixed-dev-token'

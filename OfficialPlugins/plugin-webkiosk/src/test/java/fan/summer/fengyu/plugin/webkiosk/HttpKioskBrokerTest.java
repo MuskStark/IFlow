@@ -81,7 +81,7 @@ class HttpKioskBrokerTest {
         HttpKioskBroker broker = start();
         responseBody.set("{\"success\":true,\"summary\":\"kiosk is running\",\"state\":\"running\","
                 + "\"url\":\"https://dash.example.com/screen\",\"title\":\"Dash\",\"loggedIn\":\"yes\","
-                + "\"reloadCount\":0,\"heapUsedMb\":120,\"nodes\":50000}");
+                + "\"reloadCount\":0,\"heapUsedMb\":120,\"nodes\":50000,\"zoomFactor\":1.5}");
 
         KioskRuntime answer = broker.open(openRequest());
 
@@ -91,6 +91,7 @@ class HttpKioskBrokerTest {
         assertEquals("yes", answer.loggedIn());
         assertEquals(120, answer.heapUsedMb());
         assertEquals(50_000, answer.nodes());
+        assertEquals(1.5, answer.zoomFactor(), 1e-9);
 
         String sent = bodies.get(0);
         assertTrue(sent.contains("\"method\":\"kiosk_open\""), "body was: " + sent);
@@ -217,6 +218,17 @@ class HttpKioskBrokerTest {
         assertEquals(0, answer.reloadCount());
         assertEquals(0, answer.heapUsedMb());
         assertEquals(0, answer.nodes());
+        assertEquals(1.0, answer.zoomFactor(), 1e-9, "an older shell without the additive field reports 100 %");
         assertNull(answer.lastError());
+    }
+
+    @Test
+    void aGarbageZoomFactorFallsBackToOneHundredPercent() throws Exception {
+        HttpKioskBroker broker = start();
+        responseBody.set("{\"success\":true,\"state\":\"running\",\"zoomFactor\":\"not-a-number\"}");
+
+        KioskRuntime answer = broker.status("fan.summer.webkiosk");
+
+        assertEquals(1.0, answer.zoomFactor(), 1e-9);
     }
 }

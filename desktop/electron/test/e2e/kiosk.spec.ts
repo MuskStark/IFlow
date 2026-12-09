@@ -1,30 +1,44 @@
 import { test, expect, type Page, _electron as electron, type ElectronApplication } from '@playwright/test'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /**
  * REAL end-to-end for the plugin kiosk chain — the piece unit tests (which mock Electron)
  * cannot see:
  *
- *   kiosk_open (bridge HTTP) ─▶ KioskManager ─▶ real hidden kiosk BrowserWindow
+ *   kiosk_open (bridge HTTP) ─▶ KioskManager ─▶ real inert kiosk BrowserWindow (test hook)
  *   plugin worker (spawned by the REAL backend on invoke) ─HTTP─▶ backend kiosk broker
  *   ─HTTP─▶ this Electron bridge ─▶ the same kiosk window
  *
  * The kiosk is created with `hidden: true`, which the shell accepts ONLY because this
  * launch sets FENGYU_KIOSK_TEST_HIDDEN=1 — the automated-test hook documented in
- * src/kiosk/kiosk-ipc.ts. A visible (fullscreen, always-on-top) kiosk would take over the
- * developer's screen, so this spec refuses to run without the hook env it controls itself.
+ * src/kiosk/kiosk-ipc.ts. "Hidden" means the window CANNOT surface: no kiosk/fullscreen/
+ * always-on-top posture, positioned off-screen, never shown — on macOS the kiosk/fullscreen
+ * constructor flags would override `show: false` and put a real fullscreen window over the
+ * developer's screen. Every kiosk_open issued by this spec passes `hidden: true` (the
+ * worker-driven ops exercised here — status/reload/stop — never open a kiosk), and the
+ * src/kiosk/kiosk-test-guard.ts gate refuses to run unless the hook env is set BOTH in the
+ * launch env (before anything is created) and in the MAIN process after the launch.
  *
  * Opt-in (FENGYU_E2E_KIOSK=1) for the same reason as browser-bridge.spec.ts: it drives a
  * real Electron app against a live backend (FENGYU_DEV_BACKEND) and a local dashboard
  * server this spec starts on an OS-assigned loopback port. The release workflow does not
  * set the env, so the gating desktop E2E there still runs only launch.spec.ts.
  *
+ * The whole app runs against a THROWAWAY userData dir (`--user-data-dir`), so the kiosk
+ * partitions AND the persisted kiosk state (per-origin zoom, monitoring visibility) never
+ * touch the developer's real profile — the restart test below depends on that profile
+ * surviving between two launches of the same spec run.
+ *
  * Required env:
  *   FENGYU_E2E_KIOSK=1                     opt-in switch
  *   FENGYU_DEV_BACKEND=http://127.0.0.1:P  external test backend (started by the runner)
  *   FENGYU_BROWSER_BRIDGE_PORT / _TOKEN    pinned bridge address the backend was given too
  */
+
+import { assertKioskTestHidden, KIOSK_TEST_HIDDEN_ENV } from '../../src/kiosk/kiosk-test-guard'
 
 const enabled = process.env.FENGYU_E2E_KIOSK === '1'
 const backend = process.env.FENGYU_DEV_BACKEND ?? ''
@@ -162,21 +176,34 @@ test.describe('kiosk chain end to end', () => {
 
   let dash: Awaited<ReturnType<typeof startDashboard>>
   let app: ElectronApplication | null = null
+  /** Throwaway profile shared by the first launch and the restart-persistence test. */
+  const profileDir = mkdtempSync(join(tmpdir(), 'fengyu-kiosk-e2e-profile-'))
+
+  /**
+   * The launch env for every app start in this spec. The hidden-window test hook MUST ride
+   * along on each one — assertKioskTestHidden is checked against exactly this object before
+   * electron.launch is ever called.
+   */
+  const kioskLaunchEnv = () => ({
+    ...process.env,
+    FENGYU_DEV_BACKEND: backend,
+    // Pin the bridge so the externally started backend already knows the address.
+    FENGYU_BROWSER_BRIDGE_PORT: bridgePort,
+    FENGYU_BROWSER_BRIDGE_TOKEN: bridgeToken,
+    // The test hook: without this the shell refuses hidden kiosk windows.
+    FENGYU_KIOSK_TEST_HIDDEN: '1',
+    NODE_ENV: 'test',
+  })
 
   test.beforeAll(async () => {
     dash = await startDashboard()
+    const env = kioskLaunchEnv()
+    // Guard 1, BEFORE anything is created: refuse to launch without the hook env — a kiosk
+    // opened without it is a real fullscreen, always-on-top window.
+    assertKioskTestHidden(env)
     app = await electron.launch({
-      args: [join(__dirname, '../../dist/main.js')],
-      env: {
-        ...process.env,
-        FENGYU_DEV_BACKEND: backend,
-        // Pin the bridge so the externally started backend already knows the address.
-        FENGYU_BROWSER_BRIDGE_PORT: bridgePort,
-        FENGYU_BROWSER_BRIDGE_TOKEN: bridgeToken,
-        // The test hook: without this the shell refuses hidden kiosk windows.
-        FENGYU_KIOSK_TEST_HIDDEN: '1',
-        NODE_ENV: 'test',
-      },
+      args: ['--user-data-dir=' + profileDir, join(__dirname, '../../dist/main.js')],
+      env,
     })
     // Wait for the MAIN window (skip splash/devtools) to guarantee main.ts async init finished
     // (bridge listening) — same pattern as launch.spec.ts / browser-bridge.spec.ts.
@@ -184,11 +211,16 @@ test.describe('kiosk chain end to end', () => {
     const first = await app.firstWindow()
     const win = isAux(first) ? await app.waitForEvent('window', { predicate: (w) => !isAux(w) }) : first
     await win.waitForLoadState('domcontentloaded', { timeout: 90_000 })
+    // Guard 2, independent of the runner: confirm the env really reached the MAIN process
+    // (closure-free evaluate — the function body runs in the main process).
+    const mainHidden = await app.evaluate(() => process.env.FENGYU_KIOSK_TEST_HIDDEN)
+    assertKioskTestHidden({ [KIOSK_TEST_HIDDEN_ENV]: mainHidden })
   })
 
   test.afterAll(async () => {
     await app?.close().catch(() => {})
     await dash?.close()
+    rmSync(profileDir, { recursive: true, force: true })
   })
 
   async function invoke(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -236,7 +268,7 @@ test.describe('kiosk chain end to end', () => {
     ({ BrowserWindow }, prefix: string) =>
       BrowserWindow.getAllWindows()
         .filter((w) => w.webContents.getURL().startsWith(prefix))
-        .map((w) => ({ title: w.getTitle(), visible: w.isVisible() })),
+        .map((w) => ({ title: w.getTitle(), visible: w.isVisible(), fullScreen: w.isFullScreen(), kiosk: w.isKiosk() })),
     dash.url('/'),
   )
 
@@ -259,10 +291,14 @@ test.describe('kiosk chain end to end', () => {
     const status = await kioskStatus()
     expect(status).toMatchObject({ success: true, state: 'running', title: 'Kiosk Steady Board', loggedIn: 'unknown' })
 
-    // The hidden hook really hid the window: exactly one kiosk window, invisible, but alive.
+    // The hidden hook really produced an inert window: exactly one kiosk window, invisible
+    // and free of any kiosk/fullscreen posture (on macOS those flags would override
+    // show:false), but alive and driving the real lifecycle.
     const kioskWins = await kioskWindows()
     expect(kioskWins).toHaveLength(1)
     expect(kioskWins[0].visible).toBe(false)
+    expect(kioskWins[0].fullScreen).toBe(false)
+    expect(kioskWins[0].kiosk).toBe(false)
 
     // The REAL worker (spawned by the backend with the real injected FENGYU_KIOSK_BROKER_* env)
     // reaches the same kiosk through the broker and reports the live state.
@@ -520,9 +556,152 @@ test.describe('kiosk chain end to end', () => {
     expect(closed).toMatchObject({ success: true, closed: false })
   })
 
+  // ── browser-style zoom + floating monitoring panel (REAL hidden windows) ──
+
+  /** The kiosk window's shadow hosts + the panel's page-world state mirror, or null. */
+  const kioskChrome = () => app!.evaluate(({ BrowserWindow }, prefix: string) => {
+    const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(prefix))
+    if (!win) return null
+    return win.webContents.executeJavaScript(`({
+      exitHost: !!document.getElementById('fengyu-kiosk-exit-host'),
+      zoomHost: !!document.getElementById('fengyu-kiosk-zoom-host'),
+      monitorHost: !!document.getElementById('fengyu-kiosk-monitor-host'),
+      monitor: window.__fengyuKioskMonitorState || null,
+    })`)
+  }, dash.url('/'))
+
+  /** One trusted key press (down+up) with modifiers through the REAL input pipeline. */
+  const sendKey = (keyCode: string, mods: string[]) => app!.evaluate(
+    ({ BrowserWindow }, payload: { prefix: string; keyCode: string; mods: string[] }) => {
+      const kiosk = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(payload.prefix))
+      if (!kiosk) throw new Error('no kiosk window to type into')
+      for (const type of ['keyDown', 'keyUp'] as const) {
+        kiosk.webContents.sendInputEvent({ type, keyCode: payload.keyCode, modifiers: payload.mods })
+      }
+    },
+    { prefix: dash.url('/'), keyCode, mods },
+  )
+
+  test('Ctrl/Cmd + +/-/0 zooms the page and kiosk_status.zoomFactor follows', async () => {
+    const open = await invoke('kiosk_open', { id: KIOSK_ID, url: dash.url('/'), limits, autoRelaunch: false, login: null, hidden: true })
+    expect(open).toMatchObject({ success: true, state: 'running' })
+    expect(Number(open.zoomFactor)).toBe(1)
+
+    const mod = process.platform === 'darwin' ? 'meta' : 'control'
+    const statusZoom = () => kioskStatus().then((s) => Number(s.zoomFactor))
+
+    await sendKey('=', [mod])
+    await waitFor(async () => (Math.abs(await statusZoom() - 1.1) < 1e-6 ? true : null), 10_000, 'Ctrl/Cmd+= to zoom to 1.1')
+    // The zoom indicator host (closed shadow DOM) is injected alongside the exit overlay.
+    const chrome = await waitFor(async () => {
+      const c = await kioskChrome()
+      return c && c.zoomHost && c.exitHost ? c : null
+    }, 10_000, 'the zoom indicator + exit overlay hosts')
+    expect(chrome!.exitHost).toBe(true)
+
+    await sendKey('=', [mod])
+    await sendKey('=', [mod])
+    await waitFor(async () => (Math.abs(await statusZoom() - 1.331) < 1e-6 ? true : null), 10_000, 'two more steps to 1.331')
+
+    await sendKey('0', [mod])
+    await waitFor(async () => (Math.abs(await statusZoom() - 1) < 1e-6 ? true : null), 10_000, 'Ctrl/Cmd+0 to reset to 1')
+
+    await sendKey('-', [mod])
+    await waitFor(async () => (Math.abs(await statusZoom() - 0.9091) < 1e-3 ? true : null), 10_000, 'Ctrl/Cmd+- to zoom out below 100 %')
+    await sendKey('0', [mod])
+    await waitFor(async () => (Math.abs(await statusZoom() - 1) < 1e-6 ? true : null), 10_000, 'reset back to 1')
+  })
+
+  test('a reload keeps the per-origin zoom', async () => {
+    const mod = process.platform === 'darwin' ? 'meta' : 'control'
+    const statusZoom = () => kioskStatus().then((s) => Number(s.zoomFactor))
+    await sendKey('=', [mod])
+    await sendKey('=', [mod])
+    await waitFor(async () => (Math.abs(await statusZoom() - 1.21) < 1e-6 ? true : null), 10_000, 'zoom to 1.21')
+
+    const reloaded = await invoke('kiosk_reload', { id: KIOSK_ID, reason: 'e2e-zoom' })
+    expect(reloaded.success).toBe(true)
+    await waitFor(async () => {
+      const s = await kioskStatus()
+      return s.lastReloadReason === 'e2e-zoom' ? s : null
+    }, 30_000, 'the reload to settle')
+    expect(Math.abs(Number((await kioskStatus()).zoomFactor) - 1.21)).toBeLessThan(1e-6)
+  })
+
+  test('Ctrl/Cmd+Alt+M and kiosk_monitor both toggle the floating monitoring panel', async () => {
+    const mod = process.platform === 'darwin' ? 'meta' : 'control'
+
+    await sendKey('m', [mod, 'alt'])
+    const shown = await waitFor(async () => {
+      const c = await kioskChrome()
+      return c && c.monitorHost ? c : null
+    }, 10_000, 'Ctrl/Cmd+Alt+M to pin the monitoring panel')
+    // The panel samples at 1 Hz and mirrors its last payload into the page world.
+    const sampled = await waitFor(async () => {
+      const c = await kioskChrome()
+      return c && c.monitor && typeof c.monitor.heapMb === 'number' && c.monitor.stateText === 'Running' ? c.monitor : null
+    }, 10_000, 'the panel to render a fresh sample')
+    expect(sampled!.zoomText).toBe('121%')
+    expect(sampled!.heapLimitMb).toBeGreaterThan(0)
+
+    const viaBridge = await invoke('kiosk_monitor', { id: KIOSK_ID, visible: false })
+    expect(viaBridge).toMatchObject({ success: true, monitorVisible: false })
+    await waitFor(async () => {
+      const c = await kioskChrome()
+      return c && !c.monitorHost ? c : null
+    }, 10_000, 'kiosk_monitor visible:false to remove the panel')
+
+    await invoke('kiosk_monitor', { id: KIOSK_ID, visible: true })
+    await waitFor(async () => {
+      const c = await kioskChrome()
+      return c && c.monitorHost ? c : null
+    }, 10_000, 'kiosk_monitor visible:true to bring the panel back')
+    // Left ON and zoomed to 1.21 on purpose — the restart test below reads both back.
+  })
+
+  test('an app restart keeps the per-origin zoom and the monitoring-panel state', async () => {
+    expect(Math.abs(Number((await kioskStatus()).zoomFactor) - 1.21)).toBeLessThan(1e-6)
+
+    const closed = await invoke('kiosk_close', { id: KIOSK_ID })
+    expect(closed).toMatchObject({ success: true, closed: true })
+
+    await app!.close().catch(() => {})
+    app = null
+    const restartEnv = kioskLaunchEnv()
+    // Same guard as beforeAll: this launch re-opens kiosks, so the hook env must ride along.
+    assertKioskTestHidden(restartEnv)
+    app = await electron.launch({
+      args: ['--user-data-dir=' + profileDir, join(__dirname, '../../dist/main.js')],
+      env: restartEnv,
+    })
+    const isAux = (w: Page) => w.url().startsWith('devtools://') || w.url().includes('splash.html')
+    const first = await app.firstWindow()
+    const win = isAux(first) ? await app.waitForEvent('window', { predicate: (w) => !isAux(w) }) : first
+    await win.waitForLoadState('domcontentloaded', { timeout: 90_000 })
+
+    const open = await invoke('kiosk_open', { id: KIOSK_ID, url: dash.url('/'), limits, autoRelaunch: false, login: null, hidden: true })
+    expect(open).toMatchObject({ success: true, state: 'running' })
+    // The zoom factor persisted per origin in the shared userData dir.
+    await waitFor(async () => {
+      const s = await kioskStatus()
+      return Math.abs(Number(s.zoomFactor) - 1.21) < 1e-6 ? s : null
+    }, 15_000, 'the stored zoom factor to re-apply after the restart')
+    // The monitoring preference (ON) survived too.
+    await waitFor(async () => {
+      const c = await kioskChrome()
+      return c && c.monitorHost ? c : null
+    }, 15_000, 'the remembered monitoring panel to come back')
+
+    // Clean state for later readers of this spec run.
+    await invoke('kiosk_monitor', { id: KIOSK_ID, visible: false })
+    await invoke('kiosk_close', { id: KIOSK_ID })
+  })
+
   test('hidden kiosk windows are refused without FENGYU_KIOSK_TEST_HIDDEN=1 (real bridge)', async () => {
     // The main app is closed by now; boot a second one WITHOUT the hook env and confirm the
-    // gate refuses the request before any window exists.
+    // gate refuses the request before any window exists. This is the ONE intentional
+    // hook-less launch in this spec — it must never create a kiosk (the shell refuses the
+    // hidden open below, which the assertions check), so the kiosk-test guard does not apply.
     await app?.close().catch(() => {})
     app = null
     const app2 = await electron.launch({

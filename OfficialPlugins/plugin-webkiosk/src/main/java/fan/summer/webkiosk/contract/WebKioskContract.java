@@ -30,7 +30,7 @@ public interface WebKioskContract {
     StatusOutput stop(StopInput input, RpcContext context);
 
     @FengYuRpc(name = "status",
-            description = "Report the kiosk state: running flag, state (running | stopped | restarting), page URL/title, login state, heap and DOM usage against the thresholds, reload counter, last reload reason and last error.")
+            description = "Report the kiosk state: running flag, state (running | stopped | restarting), page URL/title, login state, heap and DOM usage against the thresholds, reload counter, last reload reason, effective zoom factor and last error.")
     StatusOutput status(StatusInput input, RpcContext context);
 
     @FengYuRpc(name = "reload",
@@ -192,6 +192,9 @@ public interface WebKioskContract {
 
             @FengYuField(description = "DOM nodes currently held by the page.")
             int nodes,
+
+            @FengYuField(description = "Effective page zoom factor (1 = 100 %). The kiosk zooms with Ctrl/Cmd + +/-/0 and Ctrl+wheel, remembered per site.")
+            double zoomFactor,
 
             @FengYuField(description = "Reloads performed by the shell for this kiosk (automatic + manual).")
             long reloadCount,

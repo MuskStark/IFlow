@@ -122,3 +122,115 @@ go vet ./...
   限流以 TCP 对端 IP 为准（代理部署时全体共享代理 IP 的桶）。
 - 生产务必 HTTPS（直接 TLS 或代理终止）；服务器在纯 HTTP 下启动会打印 WARN。
 - 密钥只经 flag/环境变量注入，不落盘、不打日志；泄露即轮换（见上"密钥配对"）。
+
+---
+
+# Fleet cloud control center (iFlow, fleet-protocol.md)
+
+The same binary now also serves the **iFlow fleet cloud control center**: the
+terminal API for the backend's `fan.summer.fengyu.fleet` agent, the admin console
+API, and the embedded console UI. The exact wire contract is
+`docs/fleet-protocol.md` (field names there are normative). Everything below
+supplements the grant server described above — the `/v1/grant` behaviour is
+unchanged, and every successful grant contact is additionally recorded as a
+terminal sighting (device id, machine code, IP, time; no status is invented).
+
+## Data directory
+
+All server state lives under `--data-dir` (default: the directory of the
+executable; falls back to the working directory if that cannot be resolved):
+
+```
+<data-dir>/fleet.json     single-writer state (terminals, sessions, command queue,
+                          defaults/locks/policy, packages metadata, rollouts, admins);
+                          rewritten atomically (tmp + fsync + rename) under a mutex
+<data-dir>/grants.jsonl   append-only grant ledger (as before, --ledger overrides)
+<data-dir>/bans.jsonl     ban list, hot-reloaded (as before, --bans overrides)
+<data-dir>/audit.jsonl    append-only audit trail (mutating admin calls + command acks;
+                          password/token/secret/key parameter values are redacted)
+<data-dir>/packages/<id>  staged distribution packages (600 MiB cap, streamed to disk)
+<data-dir>/logs/<sid>.jsonl  maintenance-session log uploads (latest 20,000 lines per session)
+```
+
+A corrupt `fleet.json` refuses to start: the bad file is kept as
+`fleet.json.corrupt-<ts>` and the error names it, so data is never silently lost.
+
+## First-run admin bootstrap
+
+The first `serve` start with no admins creates `admin` (owner role) with a random
+20-char one-time password **printed once to stderr**, and locks every admin
+endpoint except `POST /api/admin/password` (code `password-change-required`)
+until that password is changed (minimum 10 characters). `GET /api/admin/health`
+stays available so the console can show server state.
+
+CLI helpers (run while the server is stopped; they rewrite `fleet.json` directly):
+
+```bash
+license-server admin-add <user> [--role owner|operator]   # prints a one-time password
+license-server admin-passwd <user>                        # resets to a new one-time password
+```
+
+On a live server use `POST/DELETE /api/admin/admins` instead (owner only).
+
+## Terminal API (agent side)
+
+`POST /v1/checkin` (2 MiB cap), `POST /v1/logs` (1 MiB cap, 500 lines/request,
+session-gated), `GET /v1/packages/{packageId}`. Authentication per §2.1:
+HMAC-SHA256 over `nonce:ts:deviceId:sha256hex(body)` with the fleet key (the
+64-hex mac key hex-decoded to its 32 bytes — same `--mac-key`/env value as the
+grant), ±300 s clock window, per-device nonce replay cache (10 min),
+constant-time compare, bare 401 on any failure. Commands are delivered
+at-least-once until acked (or expired after 24 h); `kiosk.*` commands are only
+queued for terminals whose last status carries a non-null `kiosk` block (409
+otherwise). Maintenance sessions: requested → active on the terminal's next
+check → ended (admin stop or `endsAt`, default 30 min, poll 10 s).
+
+## Admin console API
+
+Cookie session (`fleet_session`; `HttpOnly; SameSite=Strict; Path=/`, `Secure`
+over TLS), server-side session table with 12 h idle expiry, login rate limit
+(5 failures / 5 min per IP+username → 429), and a same-origin CSRF check
+(`Origin`/`Referer` must match the served host for every mutating call). All
+endpoints and their pinned response shapes are listed in
+`docs/fleet-protocol.md` §3; highlights: `/api/admin/overview`, `terminals`
+(list/detail/patch/commands/session/logs), `sessions`, `settings/defaults`
+(the global `checkIntervalSeconds` policy travels inside
+`defaults.platform.checkIntervalSeconds` and is clamped 60..86400), `groups`,
+`packages` (multipart upload with server-side SHA-256; `PATCH …/{id}` toggles
+published/revoked), `rollouts` (batched staged rollouts with per-device states),
+`grants`, `bans`, `audit`, `admins` (owner only), `health`
+(`macKeyFingerprint` = first 16 hex of SHA-256 of the key).
+
+The console UI itself lives in `console/` and is embedded at build time
+(`go:embed console` — the non-`all` form keeps underscore entries out, so the
+developer harness in `console/_mock/` is not built into the binary): served at
+`/` with `Cache-Control: no-store`, correct MIME types, no path traversal,
+`mock/` and `_mock/` never served, SPA fallback for unknown non-`/api`
+non-`/v1` GET paths, and a 503 placeholder page when `index.html` is missing
+from the build.
+
+## TLS and terminal pinning
+
+`--tls-cert/--tls-key` work exactly as for the grant server. For terminals built
+with a pinned fingerprint, generate a self-signed certificate and note its
+SHA-256 fingerprint:
+
+```bash
+openssl req -x509 -newkey rsa:3072 -sha256 -days 3650 -nodes \
+  -keyout fleet-key.pem -out fleet-cert.pem \
+  -subj "/CN=fleet.example.internal" \
+  -addext "subjectAltName=IP:203.0.113.10,DNS:fleet.example.internal"
+
+openssl x509 -in fleet-cert.pem -noout -fingerprint -sha256
+# sha256 Fingerprint=AB:CD:…   ← the pin (colons/case are normalized client-side)
+```
+
+Serve with `--tls-cert fleet-cert.pem --tls-key fleet-key.pem`; the terminal
+agent refuses any endpoint whose certificate SHA-256 does not match the pin
+(fail closed). HTTP endpoints are accepted only by terminals built without a
+pin (current field state).
+
+## Server version
+
+`GET /api/admin/health` reports `version` (const `serverVersion` in
+`adminapi.go`, currently `4.0.8`); bump it with app releases.

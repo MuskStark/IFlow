@@ -45,6 +45,28 @@ fengyu:
     # overruns (a hung plugin tool, an unresponsive command) fails its steps and enters the
     # normal failure/replan path instead of blocking the run forever. 0 disables it.
     step-timeout-seconds: 900
+  fleet:
+    # Cloud control center agent (fleet protocol — license-server/docs/fleet-protocol.md).
+    # INERT by default: without an endpoint AND key the agent creates no threads and makes
+    # no network calls. Release builds with the recurring license guard baked in reuse the
+    # license endpoint origin + mac key (LicenseEndpoint); everything below is the explicit
+    # operator override path for intranet/air-gapped fleet servers.
+    # Base URL of the fleet server (scheme + host + port, no path). Blank = follow the
+    # baked license endpoint when the guard is enabled; both blank = agent stays inert.
+    endpoint: ${FENGYU_FLEET_ENDPOINT:}
+    # Protocol HMAC key as hex (fleet-protocol.md §2.1). Prefer the FENGYU_FLEET_KEY env
+    # var over a written value; blank = follow the baked license mac key.
+    key: ${FENGYU_FLEET_KEY:}
+    # Optional SHA-256 hex of the server certificate's leaf cert (fail closed on mismatch,
+    # HTTPS only). An HTTP endpoint without a pin is accepted but warned about at startup.
+    tls-pin-sha256: ${FENGYU_FLEET_TLS_PIN_SHA256:}
+    # Default contact cadence in seconds (the server response may move it within 60..86400);
+    # jitter of ±10 % is added so a fleet never synchronises. No heartbeat otherwise.
+    check-interval-seconds: 3600
+    # Fast-poll cadence while a maintenance session is active (session.pollSeconds wins).
+    session-poll-seconds: 10
+    # Operator-assigned terminal name reported in the check-in; blank = console-managed.
+    name: ${FENGYU_FLEET_NAME:}
 
 spring:
   data:

@@ -54,6 +54,8 @@ var machineCodePattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 // GrantServer serves the grant exchange. It is stateless apart from the rate limiter
 // and ban list and safe for concurrent use. When ledgerPath is set, every successful
 // grant is appended to that JSON-lines ledger for the `grants` query command.
+// When fleet is set, the same handler tree also exposes the fleet control center
+// (terminal API + admin console) and each grant contact is recorded as a sighting.
 type GrantServer struct {
 	macKey     []byte
 	grant      time.Duration
@@ -61,6 +63,7 @@ type GrantServer struct {
 	bans       *banSet
 	ledgerPath string
 	ledgerMu   sync.Mutex
+	fleet      *FleetState
 }
 
 type grantRequest struct {
@@ -79,11 +82,23 @@ func (s *GrantServer) routes(grantPath string) http.Handler {
 	mux := http.NewServeMux()
 	// Method-scoped patterns: Go 1.22+ mux answers other methods with 405 itself.
 	mux.HandleFunc("POST "+grantPath, s.handleGrant)
+	mux.HandleFunc("GET "+grantPath, func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	})
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	if s.fleet != nil {
+		// Subtree dispatchers; the exact grant patterns above win over "/v1/".
+		mux.Handle("/v1/", s.fleet.terminalAPI())
+		mux.Handle("/api/admin/", s.fleet.adminAPI())
+		mux.Handle("/", newConsoleHandler())
+	}
 	return mux
 }
 
 func (s *GrantServer) handleGrant(w http.ResponseWriter, r *http.Request) {
+	// Per-handler deadlines replace the former global Read/Write timeouts so the
+	// fleet endpoints can opt into longer windows (package upload/download).
+	setDeadline(w, 10*time.Second)
 	ip := remoteIP(r)
 	if !s.limiter.allow(ip) {
 		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
@@ -133,6 +148,11 @@ func (s *GrantServer) handleGrant(w http.ResponseWriter, r *http.Request) {
 		Expiry:  expiry.UnixMilli(),
 		Nonce:   req.Nonce,
 	})
+	if s.fleet != nil {
+		// §2.7: record the contact as a terminal sighting (device id = clientId),
+		// without inventing any status for it.
+		s.fleet.recordSighting(client, machine, ip, s.fleet.now())
+	}
 	log.Printf("grant ok ip=%s machine=%s client=%s expiry=%d", ip, displayID(machine), displayID(client), expiry.UnixMilli())
 }
 

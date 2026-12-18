@@ -1,0 +1,83 @@
+// API 访问层。契约: license-server/docs/fleet-protocol.md §3。
+// - Cookie 会话（fleet_session, HttpOnly）——JS 永远看不到令牌。
+// - 401 → 通知路由切到登录视图（保留目标路由）。
+// - 429 → 登录锁定，返回结构化错误。
+// - 错误体: { "error": { "code", "message" } }。
+
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message || code || `HTTP ${status}`);
+    this.status = status;
+    this.code = code || '';
+  }
+}
+
+const listeners = { unauthorized: [], passwordChangeRequired: [] };
+export function onUnauthorized(fn) { listeners.unauthorized.push(fn); }
+// 首次运行密码门（契约 §3）：除 POST /api/admin/password 自身外，任何
+// 403 password-change-required 都会通知监听者弹出强制改密界面。
+export function onPasswordChangeRequired(fn) { listeners.passwordChangeRequired.push(fn); }
+
+async function request(method, path, body, opts = {}) {
+  const init = {
+    method,
+    credentials: 'same-origin',
+    headers: {},
+    redirect: 'manual',
+  };
+  if (body !== undefined && !(body instanceof FormData)) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  } else if (body instanceof FormData) {
+    init.body = body;
+  }
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (e) {
+    throw new ApiError(0, 'network', '无法连接云控服务器，请检查网络与服务器地址。');
+  }
+  if (res.status === 401) {
+    for (const fn of listeners.unauthorized) fn(path);
+    throw new ApiError(401, 'unauthorized', '登录状态已失效，请重新登录。');
+  }
+  if (res.status === 429) {
+    let code = 'rate-limited', msg = '尝试次数过多，账号已临时锁定，请稍后再试。';
+    try { const j = await res.json(); if (j?.error) { code = j.error.code; msg = j.error.message || msg; } } catch { /* keep default */ }
+    throw new ApiError(429, code, msg);
+  }
+  if (res.status === 204) return null;
+  let data = null;
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('json')) { try { data = await res.json(); } catch { data = null; } }
+  if (!res.ok) {
+    const err = data?.error || {};
+    if (res.status === 403 && err.code === 'password-change-required'
+        && !path.startsWith('/api/admin/password') && !path.startsWith('/api/admin/login')) {
+      for (const fn of listeners.passwordChangeRequired) fn();
+    }
+    throw new ApiError(res.status, err.code || `http-${res.status}`, err.message || `请求失败（HTTP ${res.status}）`);
+  }
+  if (opts.calibrate && data && typeof data === 'object') {
+    const st = data.serverTime ?? data.now;
+    if (typeof st === 'number') {
+      // 延迟加载 util 会有循环依赖风险；此处直接 require util 的 calibrate —— 改为动态注入。
+      if (apiHooks.calibrate) apiHooks.calibrate(st);
+    }
+  }
+  return data;
+}
+
+// 由 app.js 注入（避免与 util.js 的循环依赖）。
+export const apiHooks = { calibrate: null };
+
+export const api = {
+  get: (path, opts) => request('GET', path, undefined, opts),
+  post: (path, body, opts) => request('POST', path, body, opts),
+  put: (path, body, opts) => request('PUT', path, body, opts),
+  patch: (path, body, opts) => request('PATCH', path, body, opts),
+  del: (path, opts) => request('DELETE', path, undefined, opts),
+  postForm: (path, formData, opts) => request('POST', path, formData, opts),
+};
+
+export { ApiError };

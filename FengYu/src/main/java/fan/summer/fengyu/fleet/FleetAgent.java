@@ -1,0 +1,552 @@
+package fan.summer.fengyu.fleet;
+
+import fan.summer.fengyu.ai.service.AiConfigServiceHeadless;
+import fan.summer.fengyu.log.LoggingLevelService;
+import fan.summer.fengyu.plugin.kiosk.PluginKioskService;
+import fan.summer.fengyu.plugin.market.PluginLifecycleOrchestrator;
+import fan.summer.fengyu.plugin.market.PluginPackageService;
+import fan.summer.fengyu.plugin.runtime.PluginProcessManager;
+import fan.summer.fengyu.runtime.RuntimePaths;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationListener;
+import org.springframework.stereotype.Component;
+
+import java.lang.management.ManagementFactory;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The fleet agent: iFlow's terminal half of the cloud control center
+ * ({@code license-server/docs/fleet-protocol.md}). Contact model — NO heartbeat. A single
+ * scheduler triggers a check-in only when due (interval ± 10 % jitter; fast-poll during a
+ * maintenance session; immediately at backend start; immediately on a local
+ * {@code POST /api/fleet/check-now}), the terminal learns everything else (commands,
+ * defaults, sessions) from the check-in/log responses.
+ *
+ * <p><b>Inert mode.</b> Without an endpoint AND key (no baked license constants, no
+ * operator {@code fengyu.fleet.endpoint} + {@code FENGYU_FLEET_KEY}) the agent is fully
+ * inert: no threads, no network, one INFO line at startup.
+ *
+ * <p>Startup order: the scheduler starts on {@link ApplicationReadyEvent} (never during
+ * context refresh — the health probe and the plugin registry must exist first), and the
+ * first check fires immediately on the fleet thread.
+ */
+@Component
+public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
+
+    private static final Logger log = LoggerFactory.getLogger(FleetAgent.class);
+
+    private final FleetConfig config;
+    private final Clock clock;
+    private final Path runtimeRoot;
+    private final PluginPackageService packages;
+    private final PluginProcessManager processes;
+    private final PluginLifecycleOrchestrator lifecycle;
+    private final PluginKioskService kiosk;
+    private final LoggingLevelService logging;
+    private final ObjectProvider<FleetShellBridge> shellProvider;
+    private final String operatorEndpoint;
+    private final String operatorKeyHex;
+
+    private volatile FleetStateStore state;
+    private volatile FleetDefaults defaults;
+    private volatile FleetErrorRecorder errors;
+    private volatile FleetScheduler scheduler;
+    private volatile FleetClient client;
+    private volatile FleetRedactor redactor;
+
+    /** Production constructor — Spring instantiates this bean in APP mode only. */
+    @Autowired
+    public FleetAgent(PluginPackageService packages,
+                      PluginProcessManager processes,
+                      PluginLifecycleOrchestrator lifecycle,
+                      PluginKioskService kiosk,
+                      LoggingLevelService logging,
+                      ObjectProvider<FleetShellBridge> shellProvider,
+                      @Value("${fengyu.fleet.endpoint:}") String endpoint,
+                      @Value("${fengyu.fleet.key:}") String key,
+                      @Value("${fengyu.fleet.tls-pin-sha256:}") String tlsPin,
+                      @Value("${fengyu.fleet.check-interval-seconds:3600}") int checkIntervalSeconds,
+                      @Value("${fengyu.fleet.session-poll-seconds:10}") int sessionPollSeconds,
+                      @Value("${fengyu.fleet.name:}") String name) {
+        this(packages, processes, lifecycle, kiosk, logging, shellProvider,
+                endpoint, key, tlsPin, checkIntervalSeconds, sessionPollSeconds, name,
+                fan.summer.fengyu.license.FleetAccess.baked(), Clock.systemUTC(),
+                RuntimePaths.root());
+    }
+
+    /** Full injection constructor (tests and unusual deployments). */
+    public FleetAgent(PluginPackageService packages,
+                      PluginProcessManager processes,
+                      PluginLifecycleOrchestrator lifecycle,
+                      PluginKioskService kiosk,
+                      LoggingLevelService logging,
+                      ObjectProvider<FleetShellBridge> shellProvider,
+                      String operatorEndpoint, String operatorKeyHex, String tlsPin,
+                      int checkIntervalSeconds, int sessionPollSeconds, String name,
+                      fan.summer.fengyu.license.FleetAccess.Baked baked,
+                      Clock clock, Path runtimeRoot) {
+        this.packages = packages;
+        this.processes = processes;
+        this.lifecycle = lifecycle;
+        this.kiosk = kiosk;
+        this.logging = logging;
+        this.shellProvider = shellProvider;
+        this.operatorEndpoint = operatorEndpoint;
+        this.operatorKeyHex = operatorKeyHex;
+        this.runtimeRoot = runtimeRoot.toAbsolutePath().normalize();
+        // Device identity: baked on guard-enabled builds, else the same license.client-id
+        // file — one identity across the license and fleet protocols either way.
+        String deviceId = baked != null && baked.deviceId() != null && !baked.deviceId().isBlank()
+                ? baked.deviceId() : fan.summer.fengyu.license.FleetAccess.deviceId(runtimeRoot);
+        String machineCode = baked != null && baked.machineCode() != null && !baked.machineCode().isBlank()
+                ? baked.machineCode() : fan.summer.fengyu.license.FleetAccess.machineCode();
+        this.config = FleetConfig.of(
+                baked == null ? "" : baked.endpointBaseUrl(),
+                baked == null ? new byte[0] : baked.macKey(),
+                deviceId, machineCode,
+                operatorEndpoint, operatorKeyHex, tlsPin,
+                checkIntervalSeconds, sessionPollSeconds, name);
+        this.clock = clock;
+        if (!config.enabled()) {
+            log.info("Fleet agent inert: no cloud endpoint/key configured "
+                    + "(fengyu.fleet.endpoint / baked license constants)");
+            return;
+        }
+        log.info("Fleet agent active against the configured cloud control center "
+                + "(check interval {}s, TLS pin {})", config.checkIntervalSeconds(),
+                config.tlsPinSha256().isEmpty() ? "none" : "set");
+        if (!config.endpointBase().regionMatches(true, 0, "https", 0, 5)
+                && config.tlsPinSha256().isEmpty()) {
+            log.warn("Cloud control channel is not encrypted: the fleet endpoint uses "
+                    + "plain HTTP without a certificate pin");
+        }
+        this.state = new FleetStateStore(runtimeRoot);
+        this.redactor = FleetRedactor.fromEnvironment(System.getenv());
+        this.errors = new FleetErrorRecorder(redactor);
+        this.defaults = new FleetDefaults(platformSettings(), platformPluginDataRoot());
+        this.client = new FleetClient(config, clock.instant()::toEpochMilli);
+        this.scheduler = new FleetScheduler(this::tick,
+                this::currentIntervalSeconds, this::currentSessionPollSeconds);
+    }
+
+    /** Whether the agent has a usable endpoint/key (false = inert). */
+    public boolean isActive() {
+        return config.enabled();
+    }
+
+    /** The wire deviceId (package-private: tests assert payloads against it). */
+    String deviceId() {
+        return config.deviceId();
+    }
+
+    /** The machine code (package-private: tests assert payloads against it). */
+    String machineCode() {
+        return config.machineCode();
+    }
+
+    // ── test seams (same-package unit tests) ────────────────────────────────────
+
+    FleetStateStore stateStore() {
+        return state;
+    }
+
+    /** Swaps the defaults engine after construction (tests inject a fake settings seam). */
+    void replaceDefaultsForTest(FleetDefaults replacement) {
+        this.defaults = replacement;
+    }
+
+    /** Wakes the agent for an immediate check; no-op when inert. Called by the controller. */
+    public boolean checkNow() {
+        FleetScheduler current = scheduler;
+        if (current == null || !config.enabled()) {
+            return false;
+        }
+        current.wakeNow();
+        return true;
+    }
+
+    // ── lifecycle ───────────────────────────────────────────────────────────────
+
+    @Override
+    public void onApplicationEvent(ApplicationReadyEvent event) {
+        FleetScheduler current = scheduler;
+        if (current == null) {
+            return; // inert: no threads, no appender, nothing
+        }
+        errors.attach();
+        current.start();
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        FleetScheduler current = scheduler;
+        if (current != null) {
+            current.stop();
+        }
+        if (errors != null) {
+            errors.detach();
+        }
+    }
+
+    // ── the contact tick ────────────────────────────────────────────────────────
+
+    void tick() {
+        try {
+            checkIn();
+            uploadSessionLogs();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.io.IOException e) {
+            log.warn("Fleet contact failed ({}); the next scheduled contact retries",
+                    e.getClass().getSimpleName());
+        } finally {
+            state.trimAcks(200);
+        }
+    }
+
+    /** One check-in round trip: build, send, apply the response document. */
+    void checkIn() throws InterruptedException {
+        try {
+            defaults.detectLocalDrift();
+            // Snapshot exactly the acks we are about to send: commands arriving in THIS
+            // response queue NEW acks that must ride the next request, not this one.
+            List<FleetStateStore.AckEntry> sent = state.pendingAcks();
+            Map<String, Object> payload = buildCheckInPayload(sent);
+            var response = client.post("/v1/checkin", () -> toJson(payload));
+            applyResponse(response);
+            state.clearAcks(sent);
+        } catch (java.io.IOException e) {
+            log.warn("Fleet check-in failed ({}); the next scheduled contact retries",
+                    e.getClass().getSimpleName());
+            // keep acks queued — they ride the next successful request
+        }
+    }
+
+    Map<String, Object> buildCheckInPayload(java.util.List<FleetStateStore.AckEntry> sent) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("protocol", 1);
+        payload.put("deviceId", config.deviceId());
+        payload.put("machineCode", config.machineCode());
+        payload.put("terminal", collector().terminal(config));
+        payload.put("status", collector().collect(
+                defaults.statesSnapshot(), defaults.valuesSnapshot()));
+        payload.put("acks", acksPayload(sent));
+        Map<String, Object> applied = new LinkedHashMap<>();
+        applied.put("defaultsRevision", state.defaultsRevision());
+        applied.put("policyRevision", state.policyRevision());
+        payload.put("applied", applied);
+        payload.put("clientSeq", state.nextSeq());
+        return payload;
+    }
+
+    private List<Map<String, Object>> acksPayload(List<FleetStateStore.AckEntry> entries) {
+        List<Map<String, Object>> acks = new java.util.ArrayList<>();
+        for (FleetStateStore.AckEntry entry : entries) {
+            Map<String, Object> ack = new LinkedHashMap<>();
+            ack.put("commandId", entry.commandId());
+            ack.put("ok", entry.ok());
+            ack.put("result", entry.result() == null ? Map.of() : entry.result());
+            ack.put("error", entry.error());
+            ack.put("finishedAt", entry.finishedAt());
+            acks.add(ack);
+        }
+        return acks;
+    }
+
+    /** Applies a check-in/log response: interval, revisions + defaults, session, commands. */
+    void applyResponse(com.fasterxml.jackson.databind.JsonNode response) {
+        int serverInterval = response.path("checkIntervalSeconds").asInt(-1);
+        if (serverInterval > 0) {
+            state.setServerInterval(FleetConfig.clampInterval(serverInterval));
+        }
+        long defaultsRevision = response.path("defaultsRevision").asLong(-1);
+        long policyRevision = response.path("policyRevision").asLong(-1);
+        com.fasterxml.jackson.databind.JsonNode defaultsNode = response.get("defaults");
+        if (defaultsRevision >= 0 && defaultsNode != null && defaultsNode.isObject()
+                && defaultsRevision != state.defaultsRevision()) {
+            Map<String, Object> defaultsMap = toMap(defaultsNode);
+            List<String> locks = toStringList(defaultsNode.get("locks"));
+            Map<String, String> states = defaults.apply(defaultsMap, locks, defaultsRevision);
+            state.applyServerDocument(defaultsRevision, policyRevision, defaultsMap, locks);
+            state.recordSettings(states, defaults.valuesSnapshot());
+        } else if (policyRevision >= 0 && policyRevision != state.policyRevision()) {
+            state.applyServerDocument(-1, policyRevision, null, null);
+        }
+        applySession(response.get("session"));
+        executeCommands(response.get("commands"));
+    }
+
+    private void applySession(com.fasterxml.jackson.databind.JsonNode sessionNode) {
+        Instant now = clock.instant();
+        if (sessionNode == null || sessionNode.isNull() || !sessionNode.isObject()
+                || !sessionNode.hasNonNull("id")) {
+            // The server echoes the session block on EVERY response (§2.2): null means
+            // no open session — the admin stopped it or it ended server-side. Clear the
+            // local session so the fast-poll returns to the slow interval immediately.
+            state.setSession(null);
+            return;
+        }
+        String id = sessionNode.path("id").asText();
+        int pollSeconds = sessionNode.path("pollSeconds").asInt(10);
+        long endsAt = sessionNode.path("endsAt").asLong(now.toEpochMilli() + 1);
+        if (endsAt <= now.toEpochMilli() || id.isBlank()) {
+            state.setSession(null); // the server answered with a stale/expired session
+            return;
+        }
+        FleetStateStore.Session current = state.session();
+        if (current != null && !current.active(now.toEpochMilli())) {
+            current = null;
+        }
+        if (current == null || !current.id().equals(id) || current.endsAt() != endsAt
+                || current.pollSeconds() != pollSeconds) {
+            state.setSession(new FleetStateStore.Session(id, pollSeconds, endsAt));
+        }
+    }
+
+    private void executeCommands(com.fasterxml.jackson.databind.JsonNode commands) {
+        if (commands == null || !commands.isArray() || commands.isEmpty()) {
+            return;
+        }
+        FleetCommandExecutor executor = executor();
+        for (com.fasterxml.jackson.databind.JsonNode command : commands) {
+            String id = command.path("id").asText("");
+            if (id.isEmpty() || state.isAcked(id)) {
+                continue; // at-least-once delivery: an acked id never executes twice
+            }
+            Map<String, Object> params = toMap(command.get("params"));
+            // Persist the executed marker BEFORE running: a crash mid-execution leaves the
+            // id acked, so a redelivery can never run the command twice.
+            state.recordPending(id);
+            FleetCommandExecutor.Outcome outcome = executor.execute(
+                    command.path("type").asText(""), params);
+            state.complete(id, outcome.ok(), outcome.result(), outcome.error(),
+                    clock.instant().toEpochMilli());
+        }
+    }
+
+    // ── session log upload (§2.5) ───────────────────────────────────────────────
+
+    /** Per-source read cursors for the ACTIVE session (byte offsets), cleared with it. */
+    private final Map<String, java.util.concurrent.atomic.AtomicReference<String>> logCursors =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    void uploadSessionLogs() throws InterruptedException, java.io.IOException {
+        FleetStateStore.Session session = state.session();
+        if (session == null || !session.active(clock.instant().toEpochMilli())) {
+            logCursors.clear(); // a session that ended must not carry stale positions
+            return;
+        }
+        int rounds = 0;
+        boolean more;
+        do {
+            more = false;
+            for (LogSource source : logSources()) {
+                FleetStateStore.Session active = state.session();
+                if (active == null || !active.active(clock.instant().toEpochMilli())) {
+                    return; // session ended mid-upload
+                }
+                var chunk = tail().chunk(source.file, source.cursorRef.get());
+                if (chunk != null) {
+                    source.cursorRef.set(chunk.nextCursor());
+                    sendLogChunk(active, source.name, chunk);
+                    more = true;
+                }
+            }
+            rounds++;
+        } while (more && rounds < 5); // bound the work per tick; the next poll continues
+    }
+
+    private void sendLogChunk(FleetStateStore.Session session, String source,
+            FleetLogTail.Chunk chunk) throws InterruptedException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("protocol", 1);
+        payload.put("deviceId", config.deviceId());
+        payload.put("sessionId", session.id());
+        payload.put("clientSeq", state.nextSeq());
+        Map<String, Object> chunkMap = new LinkedHashMap<>();
+        chunkMap.put("source", source);
+        List<Map<String, Object>> lines = new java.util.ArrayList<>();
+        for (FleetLogTail.LogLine line : chunk.lines()) {
+            Map<String, Object> lineMap = new LinkedHashMap<>();
+            lineMap.put("ts", line.ts());
+            lineMap.put("level", line.level());
+            lineMap.put("logger", line.logger());
+            lineMap.put("msg", line.msg());
+            lines.add(lineMap);
+        }
+        chunkMap.put("lines", lines);
+        payload.put("chunks", List.of(chunkMap));
+        try {
+            List<FleetStateStore.AckEntry> sent = state.pendingAcks();
+            var response = client.post("/v1/logs", () -> toJson(payload));
+            applyResponse(response);
+            state.clearAcks(sent);
+        } catch (java.io.IOException e) {
+            log.warn("Fleet log upload failed ({}); the cursor keeps the position",
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    private record LogSource(String name, java.nio.file.Path file,
+            java.util.concurrent.atomic.AtomicReference<String> cursorRef) {}
+
+    /** Sources + their session-scoped cursors (stable across upload rounds). */
+    private List<LogSource> logSources() {
+        List<LogSource> sources = new java.util.ArrayList<>();
+        java.nio.file.Path logDir = RuntimePaths.logDirectory(runtimeRoot);
+        sources.add(new LogSource("app", logDir.resolve("fengyu.log"),
+                logCursors.computeIfAbsent("app", key -> new java.util.concurrent.atomic.AtomicReference<>())));
+        for (var manifest : packages.installed()) {
+            java.nio.file.Path file = logDir.resolve("plugin-" + manifest.id() + ".log");
+            if (java.nio.file.Files.isRegularFile(file)) {
+                String name = "plugin:" + manifest.id();
+                sources.add(new LogSource(name, file,
+                        logCursors.computeIfAbsent(name, key -> new java.util.concurrent.atomic.AtomicReference<>())));
+            }
+        }
+        return sources;
+    }
+
+    // ── interval resolution ─────────────────────────────────────────────────────
+
+    /**
+     * The active cadence: the server override (clamped 60..86400) wins, then the operator's
+     * persisted {@code fleet.check_interval_seconds} setting (the {@code settings.apply}
+     * command writes it), then the configured default.
+     */
+    private int currentIntervalSeconds() {
+        int override = state.intervalOverrideSeconds();
+        if (override > 0) {
+            return override;
+        }
+        String applied = defaults.valuesSnapshot().get("checkIntervalSeconds");
+        if (applied != null && !applied.isBlank()) {
+            try {
+                return FleetConfig.clampInterval(Integer.parseInt(applied.trim()));
+            } catch (NumberFormatException ignored) {
+                // fall through to the configured default
+            }
+        }
+        return config.checkIntervalSeconds();
+    }
+
+    private int currentSessionPollSeconds() {
+        FleetStateStore.Session session = state.session();
+        if (session == null || !session.active(clock.instant().toEpochMilli())) {
+            return 0;
+        }
+        return Math.max(1, session.pollSeconds());
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────────────
+
+    private FleetStatusCollector collector() {
+        Instant startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime());
+        return new FleetStatusCollector(packages, processes, kiosk,
+                null, errors, startedAt, clock.instant());
+    }
+
+    private FleetCommandExecutor executor() {
+        return new FleetCommandExecutor(packages, lifecycle, kiosk, logging,
+                defaults, state, client, redactor, errors, shellBridge(),
+                runtimeRoot.resolve("fleet").resolve("packages"));
+    }
+
+    private FleetShellBridge shellBridge() {
+        return shellProvider == null ? null : shellProvider.getIfAvailable();
+    }
+
+    private FleetLogTail tail() {
+        return new FleetLogTail(redactor);
+    }
+
+    private String toJson(Map<String, Object> payload) {
+        try {
+            return FleetJson.mapper().writeValueAsString(payload);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("fleet payload serialization failed", e);
+        }
+    }
+
+    /** Settings seam: {@code logLevel} rides {@link LoggingLevelService}; the rest persist. */
+    private FleetDefaults.PlatformSettings platformSettings() {
+        return new FleetDefaults.PlatformSettings() {
+            @Override
+            public String read(String settingsKey, String defaultValue) {
+                if (FleetDefaults.KEY_LOG_LEVEL.equals(settingsKey) && logging != null) {
+                    return logging.currentLevel();
+                }
+                return AiConfigServiceHeadless.getSetting(settingsKey, defaultValue);
+            }
+
+            @Override
+            public void write(String settingsKey, String value) {
+                if (FleetDefaults.KEY_LOG_LEVEL.equals(settingsKey) && logging != null) {
+                    // setLevel both persists and applies to the live logback context.
+                    logging.setLevel(value);
+                    return;
+                }
+                AiConfigServiceHeadless.setSetting(settingsKey, value);
+            }
+        };
+    }
+
+    private static Path platformPluginDataRoot() {
+        return RuntimePaths.pluginDataDirectory(RuntimePaths.root());
+    }
+
+    private static Map<String, Object> toMap(com.fasterxml.jackson.databind.JsonNode node) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (node != null && node.isObject()) {
+            node.properties().forEach(entry -> out.put(entry.getKey(), valueOf(entry.getValue())));
+        }
+        return out;
+    }
+
+    private static Object valueOf(com.fasterxml.jackson.databind.JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isNumber()) {
+            if (node.canConvertToLong()) {
+                return node.longValue();
+            }
+            return node.decimalValue();
+        }
+        if (node.isObject()) {
+            return toMap(node);
+        }
+        if (node.isArray()) {
+            List<Object> out = new java.util.ArrayList<>();
+            for (com.fasterxml.jackson.databind.JsonNode entry : node) {
+                out.add(valueOf(entry));
+            }
+            return out;
+        }
+        return node.asText();
+    }
+
+    private static List<String> toStringList(com.fasterxml.jackson.databind.JsonNode node) {
+        List<String> out = new java.util.ArrayList<>();
+        if (node != null && node.isArray()) {
+            for (com.fasterxml.jackson.databind.JsonNode entry : node) {
+                out.add(entry.asText());
+            }
+        }
+        return out;
+    }
+}

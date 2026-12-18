@@ -38,6 +38,11 @@ async function request(method, path, body, opts = {}) {
     throw new ApiError(0, 'network', '无法连接云控服务器，请检查网络与服务器地址。');
   }
   if (res.status === 401) {
+    // POST /api/admin/password 的 401 表示"当前密码不正确"，不是会话失效：
+    // 不能按未认证处理，否则改密抽屉里敲错当前密码会把操作者踢回登录页。
+    if (path.startsWith('/api/admin/password')) {
+      throw new ApiError(401, 'invalid-credentials', '当前密码不正确，请重试。');
+    }
     for (const fn of listeners.unauthorized) fn(path);
     throw new ApiError(401, 'unauthorized', '登录状态已失效，请重新登录。');
   }
@@ -51,10 +56,18 @@ async function request(method, path, body, opts = {}) {
   const ct = res.headers.get('content-type') || '';
   if (ct.includes('json')) { try { data = await res.json(); } catch { data = null; } }
   if (!res.ok) {
-    const err = data?.error || {};
-    if (res.status === 403 && err.code === 'password-change-required'
-        && !path.startsWith('/api/admin/password') && !path.startsWith('/api/admin/login')) {
+    let err = data?.error || {};
+    // 防御：契约 §3 之外的历史形状（error 为纯字符串）也能归一化出 message。
+    if (typeof err === 'string') err = { message: err };
+    // 首改密码门（§3）：优先匹配 error.code；无 code 时退回按 message 识别，
+    // 兼容旧实现只回英文文案不回 code 的情况。
+    const msgLooksGated = typeof err.message === 'string'
+      && /change the bootstrap password|password-change-required/i.test(err.message);
+    const gated = res.status === 403 && (err.code === 'password-change-required' || (!err.code && msgLooksGated));
+    if (gated && !path.startsWith('/api/admin/password') && !path.startsWith('/api/admin/login')) {
       for (const fn of listeners.passwordChangeRequired) fn();
+      // 面向操作者的文案必须是中文：绝不让服务器的英文提示直接冒到页面上。
+      throw new ApiError(403, 'password-change-required', '首次登录：请先设置新的管理员密码（至少 10 位），然后重新登录。');
     }
     throw new ApiError(res.status, err.code || `http-${res.status}`, err.message || `请求失败（HTTP ${res.status}）`);
   }

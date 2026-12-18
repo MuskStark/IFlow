@@ -363,7 +363,9 @@ onUnauthorized(() => {
 /* ── 首次运行密码门 / 主动改密 ──────────────────────────────────
    契约 §3：引导管理员未改密前，除 POST /api/admin/password 与 health 外
    全部管理端点 403 password-change-required。强制（firstRun=true）时
-   抽屉不可关闭，改密成功后回到登录页重新认证。 */
+   抽屉不可关闭（Esc/遮罩点击均无效），改密成功后回到登录页重新认证。
+   onClose 必须复位 pwdDrawerOpen：否则抽屉被关闭一次后，侧栏"修改密码"
+   按钮会因为打开标记未复位而永远无响应（真实部署踩过的坑）。 */
 let pwdDrawerOpen = false;
 function openPasswordDrawer(firstRun) {
   if (pwdDrawerOpen) return;
@@ -371,20 +373,41 @@ function openPasswordDrawer(firstRun) {
   const curInp = h('input', { class: 'inp', type: 'password', autocomplete: 'current-password', 'aria-label': '当前密码' });
   const newInp = h('input', { class: 'inp', type: 'password', autocomplete: 'new-password', 'aria-label': '新密码（至少 10 位）' });
   const new2Inp = h('input', { class: 'inp', type: 'password', autocomplete: 'new-password', 'aria-label': '再次输入新密码' });
+  // 客户端强度提示：长度 + 字符类别；不阻断提交（服务端契约只要求 ≥10 位）。
+  const meterBar = h('i');
+  const meterTxt = h('span', {});
+  const meter = h('div', { class: 'pw-strength', 'aria-live': 'polite' }, h('span', { class: 'bar' }, meterBar), meterTxt);
+  const pwScore = (v) => {
+    if (!v) return 0;
+    let s = 0;
+    if (v.length >= 10) s++;
+    if (v.length >= 14) s++;
+    if ([/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((re) => re.test(v)).length >= 3) s++;
+    return Math.min(3, s);
+  };
+  newInp.addEventListener('input', () => {
+    const s = pwScore(newInp.value);
+    meter.className = `pw-strength${s ? ` s${s}` : ''}`;
+    meterTxt.textContent = !newInp.value ? '至少 10 位'
+      : s <= 1 ? '强度：弱 · 建议混合大小写、数字或符号，加长到 12 位以上'
+        : s === 2 ? '强度：中' : '强度：强';
+  });
   const errBox = h('div', { class: 'note-strip red', style: 'margin-top:8px', hidden: true }, h('span', {}));
   const body = h('div', {},
     firstRun ? h('div', { class: 'note-strip gold', style: 'margin-bottom:10px' },
-      icon('i-warn'), h('span', {}, '首次登录：请先修改引导管理员的一次性密码，之后才能使用云控中心。')) : null,
+      icon('i-warn'), h('span', {}, '首次登录请设置新的管理员密码，至少 10 位。修改成功后将退出登录，请用新密码重新登录。')) : null,
     h('div', { class: 'field' }, h('label', {}, '当前密码'), curInp),
-    h('div', { class: 'field' }, h('label', {}, '新密码（至少 10 位）'), newInp),
+    h('div', { class: 'field' }, h('label', {}, '新密码（至少 10 位）'), newInp, meter),
     h('div', { class: 'field' }, h('label', {}, '再次输入新密码'), new2Inp),
     errBox);
   let drawer = null;
   const done = () => { pwdDrawerOpen = false; drawer?.close(); };
   drawer = openDrawer({
     title: '修改密码',
-    sub: 'POST /api/admin/password · 最少 10 位，最多 128 位',
+    sub: firstRun ? '首次登录请设置新的管理员密码，至少 10 位' : 'POST /api/admin/password · 最少 10 位，最多 128 位',
     body,
+    forced: firstRun,
+    onClose: () => { pwdDrawerOpen = false; },
     footer: [
       firstRun ? null : h('button', { class: 'btn btn-ghost', onclick: done }, '取消'),
       h('button', {
@@ -400,18 +423,22 @@ function openPasswordDrawer(firstRun) {
               currentPassword: curInp.value,
               newPassword: newInp.value,
             });
-            toast('密码已修改，请重新登录', 'ok');
+            toast('密码已更新，请重新登录', 'ok');
             done();
             try { await api.post('/api/admin/logout'); } catch { /* 忽略 */ }
-            state.authed = false; state.admin = null;
+            state.authed = false; state.admin = null; state.serverMeta = null;
             navigate('/login');
           } catch (e) {
-            fail(e.message || '修改失败，请稍后再试。');
+            // 防御：改密接口的常见失败也映射为中文，不让英文原文冒出来。
+            if (e?.code === 'invalid-credentials') fail('当前密码不正确，请重试。');
+            else if (e?.code === 'bad-request') fail('新密码至少 10 位，最多 128 位。');
+            else fail(e?.message || '修改失败，请稍后再试。');
           }
         },
       }, icon('i-check'), '确认修改'),
     ].filter(Boolean),
   });
+  curInp.focus();
 }
 onPasswordChangeRequired(() => openPasswordDrawer(true));
 
@@ -421,13 +448,22 @@ async function boot() {
   mountLive();
   const saved = localStorage.getItem(THEME_KEY) || 'light';
   applyTheme(saved, false);
-  // 认证探测：用 overview（401 → 登录）
+  // 认证探测：用 overview（401 → 登录；403 首改门 → 会话有效，按已登录渲染，
+  // 强制改密抽屉由 api.js 的监听器在这次探测上弹出）
   try {
     const ov = await api.get('/api/admin/overview', { calibrate: true });
     state.authed = true;
     state.serverMeta = ov;
     if (!state.admin) state.admin = { username: 'admin', role: 'owner' };
-  } catch { state.authed = false; }
+  } catch (e) {
+    if (e?.code === 'password-change-required') {
+      state.authed = true;
+      state.serverMeta = false;
+      if (!state.admin) state.admin = { username: 'admin', role: 'owner' };
+    } else {
+      state.authed = false;
+    }
+  }
   render();
 }
 boot();

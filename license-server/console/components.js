@@ -17,15 +17,20 @@ export function toast(msg, kind = 'ink', ms = 4200) {
 }
 
 /* ── 抽屉（右侧滑出） ───────────────────────────────────────── */
-export function openDrawer({ title, sub, body, footer, onClose }) {
+// forced: 强制抽屉（首改密码门）不允许 Escape / 点击遮罩关闭——只能完成抽屉
+// 内的动作。点遮罩仅把焦点拉回抽屉，避免"关不掉又不知道怎么办"。
+export function openDrawer({ title, sub, body, footer, onClose, forced = false }) {
   const veil = h('div', { class: 'drawer-veil' });
   const root = h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
     h('div', { class: 'd-h' }, h('h2', {}, title), sub ? h('p', {}, sub) : null),
     h('div', { class: 'd-b' }, body),
     footer ? h('div', { class: 'd-f' }, footer) : null);
   const close = () => { veil.remove(); root.remove(); document.removeEventListener('keydown', esc); onClose && onClose(); };
-  const esc = (e) => { if (e.key === 'Escape') close(); };
-  veil.addEventListener('click', close);
+  const esc = (e) => { if (!forced && e.key === 'Escape') close(); };
+  veil.addEventListener('click', () => {
+    if (forced) { root.querySelector('input, .btn')?.focus(); return; }
+    close();
+  });
   document.addEventListener('keydown', esc);
   document.body.append(veil, root);
   const btn = root.querySelector('.d-f .btn, .d-h .btn');

@@ -91,14 +91,39 @@ func TestBootstrapAdminRequiresPasswordChange(t *testing.T) {
 	}
 	cookie := h.loginAs(t, bootstrapAdminName, password)
 
-	// Every other admin endpoint is locked until the password is changed.
-	resp := h.adminRequest(t, "GET", "/api/admin/terminals", nil, cookie, true)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("locked endpoint status = %d, want 403", resp.StatusCode)
+	// Every other admin endpoint is locked until the password is changed —
+	// reads and mutating calls alike.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/admin/terminals"},
+		{http.MethodGet, "/api/admin/overview"},
+		{http.MethodPost, "/api/admin/groups"},
+	} {
+		resp := h.adminRequest(t, tc.method, tc.path, nil, cookie, true)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s during gate status = %d, want 403", tc.method, tc.path, resp.StatusCode)
+		}
+		// §3 error shape: {"error":{"code","message"}} as JSON — the console
+		// matches on error.code === "password-change-required" to pop the
+		// forced change-password drawer, so both fields are load-bearing.
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Fatalf("gate Content-Type = %q, want application/json", ct)
+		}
+		body := decodeAdminBody(t, resp)
+		errObj, ok := body["error"].(map[string]any)
+		if !ok {
+			t.Fatalf("gate body shape = %v, want {\"error\":{\"code\",\"message\"}}", body)
+		}
+		if errObj["code"] != "password-change-required" {
+			t.Fatalf("gate error code = %v", errObj)
+		}
+		if msg, _ := errObj["message"].(string); !strings.Contains(msg, "POST /api/admin/password") {
+			t.Fatalf("gate error message = %q, want a hint pointing at POST /api/admin/password", msg)
+		}
 	}
-	body := decodeAdminBody(t, resp)
-	if body["error"].(map[string]any)["code"] != "password-change-required" {
-		t.Fatalf("error code = %v", body)
+
+	// Health stays reachable during the gate so the console can show server state.
+	if resp := h.adminRequest(t, http.MethodGet, "/api/admin/health", nil, cookie, false); resp.StatusCode != http.StatusOK {
+		t.Fatalf("health during gate status = %d, want 200", resp.StatusCode)
 	}
 
 	// Changing it unlocks the API.

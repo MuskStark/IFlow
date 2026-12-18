@@ -2,7 +2,10 @@
 // - 静态托管 console/（history 回退 index.html，与 Go 服务器行为一致）
 // - 按 fleet-protocol.md §3 实现 /api/admin/*（假数据，见 buildWorld()）
 // - GET /_mock/login 直接种会话 Cookie（供截图工具一次登录）
-// 用法: node _mock/server.mjs [--port=0]  → 输出实际端口；仅用于本机临时调试。
+// - --password-gate：模拟首改密码门（登录后所有管理端点 403
+//   password-change-required，仅 POST /api/admin/password 与 GET health 放行，
+//   与 Go 服务器 adminapi.go 行为一致），用于改密抽屉的无头冒烟。
+// 用法: node _mock/server.mjs [--port=0] [--password-gate]  → 输出实际端口；仅用于本机临时调试。
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,6 +14,9 @@ import crypto from 'node:crypto';
 
 const CONSOLE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argPort = (process.argv.find((a) => a.startsWith('--port=')) || '--port=0').split('=')[1];
+const argGate = process.argv.includes('--password-gate');
+// 门禁模式下的"当前密码"：初始为引导密码，改密成功后更新（旧密码随即失效）。
+const gate = { pending: argGate, currentPassword: 'admin123' };
 
 /* ══════════════════ 假数据世界 ══════════════════ */
 function buildWorld() {
@@ -634,7 +640,8 @@ const server = http.createServer(async (req, res) => {
     const password = String(body.password || '');
     const fails = loginFails.get(username) || 0;
     if (fails >= 5) { jerr(res, 429, 'account-locked', '失败次数过多，账号已锁定 15 分钟'); return; }
-    if (!username || password !== 'admin123') {
+    const currentPassword = argGate ? gate.currentPassword : 'admin123';
+    if (!username || password !== currentPassword) {
       loginFails.set(username, fails + 1);
       jerr(res, 401, 'invalid-credentials', `账号或密码不正确（剩余尝试 ${4 - fails} 次）`);
       return;
@@ -659,6 +666,32 @@ const server = http.createServer(async (req, res) => {
   if (!getSession(req)) { jerr(res, 401, 'unauthorized', '请先登录'); return; }
 
   const adminName = 'shen.zhiyuan';
+
+  /* ── 改密（门禁内外同一入口；adminapi.go 同样在门禁之前放行改密自身）── */
+  if (p === '/api/admin/password' && req.method === 'POST') {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    const current = String(body.currentPassword || '');
+    const next = String(body.newPassword || '');
+    if (current !== gate.currentPassword) { jerr(res, 401, 'invalid-credentials', 'current password is wrong'); return; }
+    if (next.length < 10 || next.length > 128) {
+      jerr(res, 400, 'bad-request', 'newPassword must be at least 10 characters (max 128)');
+      return;
+    }
+    gate.pending = false;
+    gate.currentPassword = next;
+    json(res, 200, { ok: true, serverTime: Date.now() });
+    return;
+  }
+
+  /* ── 首改密码门（--password-gate，镜像 adminapi.go）：改密与 health 之外全拦 ── */
+  if (gate.pending) {
+    if (p === '/api/admin/health' && req.method === 'GET') {
+      json(res, 200, { serverTime: Date.now(), version: 'mock', gate: 'password-change-required' });
+      return;
+    }
+    jerr(res, 403, 'password-change-required', 'change the bootstrap password via POST /api/admin/password first');
+    return;
+  }
 
   try {
     /* 总览 */
@@ -965,9 +998,9 @@ export function start(port = 0) {
   });
 }
 
-// 直接运行: node _mock/server.mjs [--port=xxxx]
+// 直接运行: node _mock/server.mjs [--port=xxxx] [--password-gate]
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   start(parseInt(argPort, 10) || 0).then(({ port }) => {
-    console.log(`[mock] console + API on http://127.0.0.1:${port}  (login: admin / admin123, or GET /_mock/login)`);
+    console.log(`[mock] console + API on http://127.0.0.1:${port}  (login: admin / admin123, or GET /_mock/login)${argGate ? '  [password-gate]' : ''}`);
   });
 }

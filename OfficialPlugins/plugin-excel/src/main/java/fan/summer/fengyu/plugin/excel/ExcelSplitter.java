@@ -2,7 +2,7 @@ package fan.summer.fengyu.plugin.excel;
 
 import fan.summer.fengyu.sdk.PluginMessages;
 import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.CellType;
+
 import org.apache.poi.ss.usermodel.ConditionalFormatting;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.DataValidation;
@@ -54,7 +54,18 @@ public class ExcelSplitter {
      * this plugin's {@code i18n/messages[_zh].properties}. A field rather than a constructor param
      * so existing callers (and tests) keep working unchanged.
      */
-    private final PluginMessages msgs = PluginMessages.forClassLoader(PluginMessages.DEFAULT_BASE_NAME, ExcelSplitter.class);
+    final PluginMessages msgs = PluginMessages.forClassLoader(PluginMessages.DEFAULT_BASE_NAME, ExcelSplitter.class);
+
+    /**
+     * Real-data-row threshold above which a sheet splits through the streaming ("sharded")
+     * path: bounded-memory SAX read + SXSSF write. Sheets at or below the threshold keep the
+     * DOM path, which preserves strictly more (comments, rich-text runs). Package-visible so
+     * tests can force either path.
+     */
+    static final int STREAMING_THRESHOLD_ROWS = 200_000;
+
+    /** Test override of {@link #STREAMING_THRESHOLD_ROWS} ({@code 0} forces the streaming path). */
+    static int streamingThresholdRows = STREAMING_THRESHOLD_ROWS;
 
     /**
      * Result of a split operation, containing the number of output files produced and
@@ -65,9 +76,9 @@ public class ExcelSplitter {
      */
     public record SplitResult(int fileCount, List<Path> outputFiles) {}
 
-    private final SplitConfig config;
-    private final BiConsumer<Double, String> progress;
-    private final Supplier<Boolean> shouldCancel;
+    final SplitConfig config;
+    final BiConsumer<Double, String> progress;
+    final Supplier<Boolean> shouldCancel;
 
     /**
      * Creates a new splitter for the given configuration and progress callback.
@@ -107,6 +118,12 @@ public class ExcelSplitter {
      * Reads all sheets of the given Excel file and returns the header row of each sheet
      * as a map of column index to header string.
      *
+     * <p>OOXML files (.xlsx/.xlsm) are read with the streaming (SAX) twin of the DOM walk —
+     * bounded memory, so analyzing a sheet with hundreds of thousands of rows never builds
+     * the worksheet DOM; the returned map is identical to the DOM walk's (same
+     * {@code cell.toString().trim()} display semantics, verified by the split parity tests).
+     * Legacy .xls files keep the DOM read.
+     *
      * <p>This method is static and thread-safe; it may be called from a background thread.
      *
      * @param file the path to the Excel file (.xls or .xlsx)
@@ -115,6 +132,14 @@ public class ExcelSplitter {
      * @throws Exception if the file cannot be opened or read (IOException, POI exception)
      */
     public static Map<String, Map<Integer, String>> analyze(Path file) throws Exception {
+        if (StreamingXlsxReader.supports(file)) {
+            return StreamingXlsxReader.analyze(file);
+        }
+        return analyzeDom(file);
+    }
+
+    /** The original full-DOM analyze, kept as the .xls path and the streaming parity reference. */
+    static Map<String, Map<Integer, String>> analyzeDom(Path file) throws Exception {
         Map<String, Map<Integer, String>> result = new LinkedHashMap<>();
         try (Workbook workbook = WorkbookFactory.create(file.toFile(), null, true)) {
             for (int i = 0; i < workbook.getNumberOfSheets(); i++) {
@@ -141,11 +166,19 @@ public class ExcelSplitter {
      * <p>This method blocks until all output files are written. The current thread
      * should therefore be a background thread to avoid freezing the UI.
      *
+     * <p>Sheets above {@link #STREAMING_THRESHOLD_ROWS} real data rows split through the
+     * streaming path ({@link StreamingSplitter}) with bounded memory; everything else keeps
+     * the DOM path. Same RPC contract, same file naming, same grouping keys, same compact
+     * layout either way.
+     *
      * @return a {@link SplitResult} containing the file count and output paths
      * @throws Exception if the split fails (file access, etc.)
      */
     public SplitResult split() throws Exception {
         onProgress(0.0, msgs.format("ex.progress.starting"));
+        if (StreamingSplitter.shouldStream(config)) {
+            return new StreamingSplitter(this).splitByMode();
+        }
         return switch (config.mode) {
             case BY_SHEET  -> splitBySheet();
             case BY_COLUMN -> splitByColumn();
@@ -153,7 +186,7 @@ public class ExcelSplitter {
         };
     }
 
-    private void onProgress(double pct, String msg) {
+    void onProgress(double pct, String msg) {
         if (progress != null) progress.accept(pct, msg);
     }
 
@@ -162,18 +195,31 @@ public class ExcelSplitter {
      * by the job wrapper) if {@code shouldCancel} is wired and reports {@code true}. No-op when
      * the splitter was constructed without a cancel probe (synchronous RPC path).
      */
-    private void checkCancelled() throws InterruptedException {
+    void checkCancelled() throws InterruptedException {
         if (shouldCancel != null && Boolean.TRUE.equals(shouldCancel.get())) {
             throw new InterruptedException("split cancelled");
         }
     }
 
     /** {@link #checkCancelled()} for use inside stream lambdas, which cannot throw checked exceptions. */
-    private void checkCancelledUnchecked() {
+    void checkCancelledUnchecked() {
         try {
             checkCancelled();
         } catch (InterruptedException e) {
-            throw new RuntimeException(e);
+            throw new SplitCancelled(e);
+        }
+    }
+
+    /**
+     * A cancellation surfacing through a context that cannot throw checked exceptions (the
+     * parallel DOM writers, the streaming SAX walk). Carries the original
+     * {@link InterruptedException} as its cause, so job-side cancellation handling that looks
+     * for it keeps working; being a distinct type, the streaming reader can rethrow it intact
+     * even when the XML parser wraps listener failures.
+     */
+    static final class SplitCancelled extends RuntimeException {
+        SplitCancelled(InterruptedException cause) {
+            super(cause);
         }
     }
 
@@ -183,7 +229,7 @@ public class ExcelSplitter {
      * segments, so escaping should be impossible — this containment check is the second line
      * of defence against a regression in the sanitization.
      */
-    private Path resolveOutput(String fileName) {
+    Path resolveOutput(String fileName) {
         Path dir = config.outputDir.normalize();
         Path out = dir.resolve(fileName).normalize();
         if (!out.startsWith(dir)) {
@@ -199,7 +245,7 @@ public class ExcelSplitter {
      * completed-files list). Paths that already existed before the split are never deleted: the
      * split does not own them.
      */
-    private static final class OutputPlan {
+    static final class OutputPlan {
         private final Set<Path> planned = new LinkedHashSet<>();
         private final Set<Path> preExisting = new HashSet<>();
 
@@ -259,13 +305,36 @@ public class ExcelSplitter {
 
     /**
      * Same data-row cap the Fesod listener enforced ({@link NoModelDataListener#MAX_ROWS}),
-     * now applied to the POI row count so huge sheets still fail loudly with the localized
-     * limit error instead of exhausting memory on the read-only source view.
+     * applied to the sheet's real data-row count so huge sheets still fail loudly with the
+     * localized limit error instead of exhausting memory on the read-only source view.
      */
     private void checkRowLimit(Sheet sheet, int headerRows) {
-        int dataRows = sheet.getLastRowNum() + 1 - headerRows;
-        if (dataRows > NoModelDataListener.MAX_ROWS) {
-            throw new IllegalStateException(msgs.format("ex.err.rowLimitExceeded", NoModelDataListener.MAX_ROWS));
+        checkRowLimit(sheet, headerRows, NoModelDataListener.MAX_ROWS);
+    }
+
+    /**
+     * Fails with the localized limit error when the sheet's real data rows exceed
+     * {@code maxRows}. The count uses exactly the predicate the copier applies when it skips
+     * rows ({@link ExcelUtil#rowHasData}): {@code getLastRowNum()} is the POSITION of the last
+     * row, not a row count — a stray styled/blank cell far below the data (a touched-but-empty
+     * region, a stale used range) can make it report hundreds of thousands of rows for a sheet
+     * with a few thousand real ones, so deriving the count from it wrongly failed legitimate
+     * sheets with the bogus limit error. Rows are visited via {@code rowIterator()}, which
+     * yields only the rows physically present in the file, so the walk is proportional to the
+     * real row count (not the used range) and allocates nothing per visited row.
+     * The injectable cap + package visibility exist so tests can exercise the failure
+     * without materialising half a million rows.
+     */
+    void checkRowLimit(Sheet sheet, int headerRows, int maxRows) {
+        long dataRows = 0;
+        for (Iterator<Row> it = sheet.rowIterator(); it.hasNext(); ) {
+            Row row = it.next();
+            if (row.getRowNum() >= headerRows && ExcelUtil.rowHasData(row)) {
+                dataRows++;
+            }
+        }
+        if (dataRows > maxRows) {
+            throw new IllegalStateException(msgs.format("ex.err.rowLimitExceeded", dataRows, maxRows));
         }
     }
 
@@ -583,7 +652,7 @@ public class ExcelSplitter {
         return new SplitResult(outputPaths.size(), outputPaths);
     }
 
-    private String outputFileName(String suffix) {
+    String outputFileName(String suffix) {
         String prefix = (config.filePrefix == null || config.filePrefix.isBlank())
                 ? "" : config.filePrefix + "_";
         return prefix + suffix + ".xlsx";

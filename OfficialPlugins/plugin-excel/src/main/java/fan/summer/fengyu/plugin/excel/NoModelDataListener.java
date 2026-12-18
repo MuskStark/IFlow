@@ -57,9 +57,13 @@ public class NoModelDataListener extends AnalysisEventListener<Map<Integer, Obje
     }
 
     /**
-     * Invoked by FESOD for every row parsed. Appends the row to the in-memory list, or fails
-     * loudly once the sheet would exceed {@link #MAX_ROWS} — the caller surfaces the error
-     * instead of producing output files with silently missing rows.
+     * Invoked by FESOD for every row parsed. Fully empty maps are skipped before counting so
+     * a styled-but-empty row can never consume the cap nor reach the cached rows, regardless
+     * of the library's {@code ignoreEmptyRow} default (mirrors the copier's
+     * {@link ExcelUtil#rowHasData}: a row with only null/blank cells is not a data row).
+     * Any other row is appended to the in-memory list, or fails loudly once the sheet would
+     * exceed {@link #MAX_ROWS} — the caller surfaces the error instead of producing output
+     * files with silently missing rows.
      *
      * @param data    the parsed row as a column-index → value map
      * @param context the FESOD analysis context (unused)
@@ -67,10 +71,30 @@ public class NoModelDataListener extends AnalysisEventListener<Map<Integer, Obje
     @Override
     public void invoke(Map<Integer, Object> data, AnalysisContext context) {
         log.debug("Parsed one data row: {}", data);
+        if (!rowMapHasData(data)) {
+            return;
+        }
         if (++totalRows > MAX_ROWS) {
-            throw new IllegalStateException(MSGS.format("ex.err.rowLimitExceeded", MAX_ROWS));
+            throw new IllegalStateException(MSGS.format("ex.err.rowLimitExceeded", totalRows, MAX_ROWS));
         }
         cachedDataList.add(data);
+    }
+
+    /**
+     * True when at least one parsed cell of the row carries a value. Fesod delivers blank
+     * cells as null entries (and fills column gaps with null), so an all-null map is exactly
+     * the "no data" shape — the streaming counterpart of {@link ExcelUtil#rowHasData}.
+     */
+    private static boolean rowMapHasData(Map<Integer, Object> data) {
+        if (data == null) {
+            return false;
+        }
+        for (Object value : data.values()) {
+            if (value != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

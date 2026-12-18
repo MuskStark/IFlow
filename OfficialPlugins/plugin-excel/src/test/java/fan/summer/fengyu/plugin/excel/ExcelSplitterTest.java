@@ -1,5 +1,6 @@
 package fan.summer.fengyu.plugin.excel;
 
+import fan.summer.fengyu.sdk.WorkerLocale;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.*;
@@ -291,5 +292,127 @@ class ExcelSplitterTest {
         // Pre-fix this was a bare NullPointerException (TreeMap(null) in buildHeaders).
         Exception e = assertThrows(RuntimeException.class, () -> new ExcelSplitter(c, null).split());
         assertTrue(e.getMessage().contains("Ghost"), e.getMessage());
+    }
+
+    // ---- row-limit check counts real data rows, not the used range ----
+
+    /**
+     * Header + 20 data rows on "Alpha", plus the stray shape behind the bogus row-limit
+     * error: one styled-but-empty cell at row index 600,000, which alone drags
+     * {@code getLastRowNum()} past the 500,000-row cap while the sheet holds only
+     * 20 real rows. Only that one far row/cell is created, so the fixture stays sparse.
+     */
+    private Path strayFarRowFile() throws Exception {
+        Path stray = tmp.resolve("stray.xlsx");
+        try (Workbook wb = new XSSFWorkbook(); FileOutputStream fos = new FileOutputStream(stray.toFile())) {
+            Sheet s = wb.createSheet("Alpha");
+            Row header = s.createRow(0);
+            header.createCell(0).setCellValue("region");
+            header.createCell(1).setCellValue("v");
+            for (int i = 1; i <= 20; i++) {
+                Row r = s.createRow(i);
+                r.createCell(0).setCellValue(i % 2 == 0 ? "east" : "west");
+                r.createCell(1).setCellValue(i);
+            }
+            Row farRow = s.createRow(600_000);
+            farRow.createCell(0).setCellStyle(wb.createCellStyle());
+            wb.write(fos);
+        }
+        return stray;
+    }
+
+    /** Data rows of {@code sheet} counted the same way the limit check must count them. */
+    private static int realDataRows(Sheet sheet, int headerRows) {
+        int n = 0;
+        for (int r = headerRows; r <= sheet.getLastRowNum(); r++) {
+            Row row = sheet.getRow(r);
+            if (row != null && ExcelUtil.rowHasData(row)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    @Test
+    void bySheetIgnoresStrayStyledRowsFarBelowTheData() throws Exception {
+        // Pre-fix: getLastRowNum()+1-1 = 600,000 > 500,000 threw the bogus row-limit error.
+        Path stray = strayFarRowFile();
+        SplitConfig c = new SplitConfig();
+        c.sourceFile = stray;
+        c.analysisResult = ExcelSplitter.analyze(stray);
+        c.mode = SplitConfig.SplitMode.BY_SHEET;
+        c.outputDir = Files.createDirectories(tmp.resolve("out-stray-sheet"));
+        var res = new ExcelSplitter(c, null).split();
+        assertEquals(1, res.fileCount());
+        try (Workbook wb = WorkbookFactory.create(c.outputDir.resolve("Alpha.xlsx").toFile())) {
+            Sheet out = wb.getSheet("Alpha");
+            assertEquals(21, out.getLastRowNum() + 1, "output must hold exactly header + 20 real rows");
+            assertEquals(20, realDataRows(out, 1));
+            assertEquals(20.0, out.getRow(20).getCell(1).getNumericCellValue(), "last real row kept, packed");
+        }
+    }
+
+    @Test
+    void byColumnIgnoresStrayStyledRowsFarBelowTheData() throws Exception {
+        Path stray = strayFarRowFile();
+        SplitConfig c = new SplitConfig();
+        c.sourceFile = stray;
+        c.analysisResult = ExcelSplitter.analyze(stray);
+        c.mode = SplitConfig.SplitMode.BY_COLUMN;
+        c.splitSheet = "Alpha";
+        c.splitColumnIndex = 0;
+        c.outputDir = Files.createDirectories(tmp.resolve("out-stray-col"));
+        var res = new ExcelSplitter(c, null).split();
+        assertEquals(2, res.fileCount()); // east, west
+        for (String group : new String[]{"east", "west"}) {
+            try (Workbook wb = WorkbookFactory.create(c.outputDir.resolve("stray_" + group + ".xlsx").toFile())) {
+                Sheet out = wb.getSheet("Alpha");
+                assertEquals(11, out.getLastRowNum() + 1, "header + the group's 10 real rows, compact");
+                assertEquals(10, realDataRows(out, 1));
+            }
+        }
+    }
+
+    @Test
+    void complexSplitIgnoresStrayStyledRowsFarBelowTheData() throws Exception {
+        Path stray = strayFarRowFile();
+        SplitConfig c = new SplitConfig();
+        c.sourceFile = stray;
+        c.analysisResult = ExcelSplitter.analyze(stray);
+        c.mode = SplitConfig.SplitMode.COMPLEX;
+        c.outputDir = Files.createDirectories(tmp.resolve("out-stray-complex"));
+        c.complexEntries = List.of(new ComplexSplitEntry("stray.xlsx", "Alpha", 1, 1));
+        var res = new ExcelSplitter(c, null).split();
+        assertEquals(2, res.fileCount()); // east, west
+        for (String group : new String[]{"east", "west"}) {
+            try (Workbook wb = WorkbookFactory.create(c.outputDir.resolve("stray_" + group + ".xlsx").toFile())) {
+                Sheet out = wb.getSheet("Alpha");
+                assertEquals(11, out.getLastRowNum() + 1, "header + the group's 10 real rows, compact");
+                assertEquals(10, realDataRows(out, 1));
+            }
+        }
+    }
+
+    @Test
+    void rowLimitFailureReportsTheRealDataCount() throws Exception {
+        // The setUp() fixture's "Alpha" holds 3 real data rows; an injected cap of 2 must fail
+        // with that real count in the message — the old message named only the cap, which is
+        // exactly how the pre-fix bogus "超过 500000 行" error misled users.
+        WorkerLocale.set("en");
+        try {
+            SplitConfig c = new SplitConfig();
+            c.sourceFile = src;
+            ExcelSplitter splitter = new ExcelSplitter(c, null);
+            try (Workbook wb = WorkbookFactory.create(src.toFile())) {
+                Sheet alpha = wb.getSheet("Alpha");
+                IllegalStateException e = assertThrows(IllegalStateException.class,
+                        () -> splitter.checkRowLimit(alpha, 1, 2));
+                assertEquals("Sheet has 3 data rows, above the supported limit of 2 rows", e.getMessage());
+                // Unchanged default-cap behaviour: the same sheet passes the real cap.
+                splitter.checkRowLimit(alpha, 1, NoModelDataListener.MAX_ROWS);
+            }
+        } finally {
+            WorkerLocale.clear();
+        }
     }
 }

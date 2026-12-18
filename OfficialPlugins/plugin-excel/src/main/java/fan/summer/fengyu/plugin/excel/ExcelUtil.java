@@ -355,7 +355,7 @@ public class ExcelUtil {
         copyMergedRegionsShifted(srcSheet, dstSheet, headerEndRow, rowMap);
         copyConditionalFormattings(srcSheet, dstSheet, conditionalFormattings, headerEndRow, rowMap);
         copyDataValidations(validations != null ? validations : srcSheet.getDataValidations(),
-                dstSheet, null, headerEndRow, rowMap, ctx);
+                dstSheet, null, headerEndRow, rowMap, ctx.shift);
         copyAutoFilterShifted(srcSheet, dstSheet, headerEndRow, rowMap);
         return dstSheet;
     }
@@ -409,32 +409,33 @@ public class ExcelUtil {
         final Workbook tgt;
         final Workbook src;
         final Map<Integer, CellStyle> styles = new HashMap<>();
-        final FormulaParsingWorkbook parseWb;    // null when the source cannot parse formulas
-        final FormulaRenderingWorkbook renderWb; // null together with parseWb
-        final int srcSheetIndex;
-        final String srcSheetName;
+        final ShiftContext shift;
 
         SplitCopy(Workbook tgt, Sheet srcSheet) {
             this.tgt = tgt;
             this.src = srcSheet.getWorkbook();
-            this.srcSheetName = srcSheet.getSheetName();
-            if (src instanceof XSSFWorkbook xwb) {
+            Workbook srcWb = srcSheet.getWorkbook();
+            String sheetName = srcSheet.getSheetName();
+            if (srcWb instanceof XSSFWorkbook xwb) {
                 XSSFEvaluationWorkbook ewb = XSSFEvaluationWorkbook.create(xwb);
-                this.parseWb = ewb;
-                this.renderWb = ewb;
-                this.srcSheetIndex = xwb.getSheetIndex(srcSheetName);
-            } else if (src instanceof HSSFWorkbook hwb) {
+                this.shift = new ShiftContext(ewb, ewb, xwb.getSheetIndex(sheetName), sheetName);
+            } else if (srcWb instanceof HSSFWorkbook hwb) {
                 HSSFEvaluationWorkbook ewb = HSSFEvaluationWorkbook.create(hwb);
-                this.parseWb = ewb;
-                this.renderWb = ewb;
-                this.srcSheetIndex = hwb.getSheetIndex(srcSheetName);
+                this.shift = new ShiftContext(ewb, ewb, hwb.getSheetIndex(sheetName), sheetName);
             } else {
-                this.parseWb = null;
-                this.renderWb = null;
-                this.srcSheetIndex = Math.max(0, src.getSheetIndex(srcSheetName));
+                this.shift = new ShiftContext(null, null, Math.max(0, srcWb.getSheetIndex(sheetName)), sheetName);
             }
         }
     }
+
+    /**
+     * The formula parse/render context of one source sheet: what {@link FormulaShifter} needs
+     * to shift row references onto the compact output layout. Shared by the DOM and streaming
+     * copy paths so both shift formulas with identical semantics; {@code parseWb} is null when
+     * the source cannot parse formulas.
+     */
+    record ShiftContext(FormulaParsingWorkbook parseWb, FormulaRenderingWorkbook renderWb,
+                        int srcSheetIndex, String srcSheetName) {}
 
     /**
      * Snapshot of a sheet's data validations, taken once so the (immutable afterwards) list
@@ -594,11 +595,12 @@ public class ExcelUtil {
         }
         String out = formula;
         int delta = dst.getRowIndex() - src.getRowIndex();
-        if (delta != 0 && ctx.parseWb != null) {
-            FormulaShifter shifter = FormulaShifter.createForRowCopy(ctx.srcSheetIndex,
-                    ctx.srcSheetName, src.getRowIndex(), src.getRowIndex(), delta,
+        if (delta != 0 && ctx.shift.parseWb() != null) {
+            FormulaShifter shifter = FormulaShifter.createForRowCopy(ctx.shift.srcSheetIndex(),
+                    ctx.shift.srcSheetName(), src.getRowIndex(), src.getRowIndex(), delta,
                     SpreadsheetVersion.EXCEL2007);
-            String shifted = shiftFormula(formula, ctx.parseWb, ctx.renderWb, ctx.srcSheetIndex, shifter);
+            String shifted = shiftFormula(formula, ctx.shift.parseWb(), ctx.shift.renderWb(),
+                    ctx.shift.srcSheetIndex(), shifter);
             if (shifted != null) {
                 out = shifted;
             }
@@ -628,8 +630,9 @@ public class ExcelUtil {
         }
     }
 
-    /** True when a formula can live in {@code workbook}: sheet-qualified references require that sheet. */
-    private static boolean formulaResolvableIn(String formula, Workbook workbook) {
+    /** True when a formula can live in {@code workbook}: sheet-qualified references require that sheet.
+     *  Package-visible: the streaming copy path applies the identical resolvability rule. */
+    static boolean formulaResolvableIn(String formula, Workbook workbook) {
         var sheetMatcher = SHEET_REF.matcher(formula);
         while (sheetMatcher.find()) {
             String name = sheetMatcher.group(1) != null ? sheetMatcher.group(1) : sheetMatcher.group(2);
@@ -721,9 +724,11 @@ public class ExcelUtil {
      * header region keep their source indexes, data rows are translated through the compact
      * {@code rowMap}. Returns the surviving output span {@code {firstRow, lastRow}}, or
      * {@code null} when none of the span's rows was copied (the range is dropped).
+     * Package-visible: the streaming copy path translates sheet-level artefacts with the exact
+     * same mapping.
      */
-    private static int[] translateRowSpan(int from, int to, int headerEndRow,
-                                          NavigableMap<Integer, Integer> rowMap) {
+    static int[] translateRowSpan(int from, int to, int headerEndRow,
+                                  NavigableMap<Integer, Integer> rowMap) {
         int first = -1;
         int last = -1;
         int headerTop = Math.min(to, headerEndRow);
@@ -803,27 +808,39 @@ public class ExcelUtil {
             }
             int delta = translation[0];
             if (delta != 0 && srcSheet.getWorkbook() instanceof XSSFWorkbook srcX) {
-                shiftCfRuleFormulas(copied, srcX, srcSheet.getSheetName(), translation[1], delta);
+                XSSFEvaluationWorkbook ewb = XSSFEvaluationWorkbook.create(srcX);
+                int sheetIndex = srcX.getSheetIndex(srcSheet.getSheetName());
+                shiftCfRuleFormulas(copied, ewb, ewb, sheetIndex, srcSheet.getSheetName(),
+                        translation[1], delta);
             }
-            if (srcStyles == null) {
-                continue;
-            }
-            for (CTCfRule rule : copied.getCfRuleArray()) {
-                if (!rule.isSetDxfId() || rule.getDxfId() < 0) {
-                    continue;
-                }
-                try {
-                    CTDxf dxf = srcStyles.getDxfAt((int) rule.getDxfId());
-                    // putDxf returns size-after-add, i.e. index + 1 (see XSSFConditionalFormattingRule).
-                    rule.setDxfId(dstStyles.putDxf((CTDxf) dxf.copy()) - 1L);
-                } catch (RuntimeException e) {
-                    logger.debug("could not remap conditional-format style {}: {}", rule.getDxfId(), e.toString());
-                    rule.unsetDxfId();
-                }
+            if (srcStyles != null) {
+                remapCfDxfIds(copied, srcStyles, dstStyles);
             }
         }
         for (int i = clippedAway.size() - 1; i >= 0; i--) {
             dstX.getCTWorksheet().removeConditionalFormatting(clippedAway.get(i));
+        }
+    }
+
+    /**
+     * Re-registers every rule's {@code dxfId} of a copied conditional formatting against the
+     * TARGET styles table ({@code srcStyles} holds the source table the ids index into) —
+     * a stale id would point at the wrong (or a missing) rule style and trip Excel's repair.
+     * Package-visible: the streaming path copies CF blocks as raw CT and remaps the same way.
+     */
+    static void remapCfDxfIds(CTConditionalFormatting copied, StylesTable srcStyles, StylesTable dstStyles) {
+        for (CTCfRule rule : copied.getCfRuleArray()) {
+            if (!rule.isSetDxfId() || rule.getDxfId() < 0) {
+                continue;
+            }
+            try {
+                CTDxf dxf = srcStyles.getDxfAt((int) rule.getDxfId());
+                // putDxf returns size-after-add, i.e. index + 1 (see XSSFConditionalFormattingRule).
+                rule.setDxfId(dstStyles.putDxf((CTDxf) dxf.copy()) - 1L);
+            } catch (RuntimeException e) {
+                logger.debug("could not remap conditional-format style {}: {}", rule.getDxfId(), e.toString());
+                rule.unsetDxfId();
+            }
         }
     }
 
@@ -833,8 +850,8 @@ public class ExcelUtil {
      * surviving range, for shifting the rule formulas — or {@code null} when every range
      * clipped away (the caller then drops the whole conditional formatting).
      */
-    private static int[] translateCfRanges(CTConditionalFormatting copied, int headerEndRow,
-                                           NavigableMap<Integer, Integer> rowMap) {
+    static int[] translateCfRanges(CTConditionalFormatting copied, int headerEndRow,
+                                   NavigableMap<Integer, Integer> rowMap) {
         List<String> refs = new ArrayList<>();
         int[] translation = null;
         for (Object ref : copied.getSqref()) {
@@ -866,18 +883,19 @@ public class ExcelUtil {
      * Shifts every formula of one conditional formatting's rules by {@code delta} rows.
      * Relative references move wholesale (Excel row-copy semantics, anchored at the rule's
      * range); a formula that cannot be parsed or that would turn a reference into
-     * {@code #REF!} keeps its original text.
+     * {@code #REF!} keeps its original text. {@code parseWb}/{@code renderWb} parse against
+     * the SOURCE workbook (the DOM path builds them from the open source view; the streaming
+     * path passes a sheet-name skeleton that resolves the same sheet names).
      */
-    private static void shiftCfRuleFormulas(CTConditionalFormatting copied, XSSFWorkbook srcWb,
-                                            String srcSheetName, int anchorRow, int delta) {
-        XSSFEvaluationWorkbook ewb = XSSFEvaluationWorkbook.create(srcWb);
-        int sheetIndex = srcWb.getSheetIndex(srcSheetName);
+    static void shiftCfRuleFormulas(CTConditionalFormatting copied, FormulaParsingWorkbook parseWb,
+                                    FormulaRenderingWorkbook renderWb, int sheetIndex,
+                                    String srcSheetName, int anchorRow, int delta) {
         FormulaShifter shifter = FormulaShifter.createForRowCopy(sheetIndex, srcSheetName,
                 anchorRow, SpreadsheetVersion.EXCEL2007.getLastRowIndex(), delta,
                 SpreadsheetVersion.EXCEL2007);
         for (CTCfRule rule : copied.getCfRuleArray()) {
             for (int f = 0; f < rule.sizeOfFormulaArray(); f++) {
-                String shifted = shiftFormula(rule.getFormulaArray(f), ewb, ewb, sheetIndex, shifter);
+                String shifted = shiftFormula(rule.getFormulaArray(f), parseWb, renderWb, sheetIndex, shifter);
                 if (shifted != null) {
                     rule.setFormulaArray(f, shifted);
                 }
@@ -891,9 +909,9 @@ public class ExcelUtil {
      * no shifted row, or the shift would break a reference into {@code #REF!} — the caller
      * then keeps the original formula text.
      */
-    private static String shiftFormula(String formula, FormulaParsingWorkbook parseWb,
-                                       FormulaRenderingWorkbook renderWb, int sheetIndex,
-                                       FormulaShifter shifter) {
+    static String shiftFormula(String formula, FormulaParsingWorkbook parseWb,
+                               FormulaRenderingWorkbook renderWb, int sheetIndex,
+                               FormulaShifter shifter) {
         if (formula == null || formula.isBlank()) {
             return null;
         }
@@ -963,14 +981,16 @@ public class ExcelUtil {
      * for the identity mapping used by whole-grid copies). When the first region's anchor
      * row moved, relative row references inside the constraint formulas shift by the same
      * offset (Excel anchors a validation's relative refs at the applied range's top-left);
-     * absolute references never move.
+     * absolute references never move. {@code ctx} is the source sheet's formula shift context
+     * ({@code null} keeps constraint formulas verbatim). Package-visible: the streaming path
+     * feeds SAX-parsed validations through this exact method.
      *
      * @return the number of validations added to the target sheet
      */
-    private static int copyDataValidations(List<? extends DataValidation> validations, Sheet targetSheet,
-                                           Map<Integer, Integer> columnMap,
-                                           int headerEndRow, NavigableMap<Integer, Integer> rowMap,
-                                           SplitCopy ctx) {
+    static int copyDataValidations(List<? extends DataValidation> validations, Sheet targetSheet,
+                                   Map<Integer, Integer> columnMap,
+                                   int headerEndRow, NavigableMap<Integer, Integer> rowMap,
+                                   ShiftContext ctx) {
         if (validations == null || validations.isEmpty()) {
             return 0;
         }
@@ -1035,15 +1055,15 @@ public class ExcelUtil {
      * when the formula is empty, purely absolute, unparseable, or would turn a reference
      * into {@code #REF!}.
      */
-    private static String shiftedDvFormula(String formula, SplitCopy ctx, int[] anchorDelta) {
-        if (ctx == null || ctx.parseWb == null || anchorDelta == null
+    private static String shiftedDvFormula(String formula, ShiftContext ctx, int[] anchorDelta) {
+        if (ctx == null || ctx.parseWb() == null || anchorDelta == null
                 || formula == null || formula.isBlank()) {
             return formula;
         }
-        FormulaShifter shifter = FormulaShifter.createForRowCopy(ctx.srcSheetIndex, ctx.srcSheetName,
+        FormulaShifter shifter = FormulaShifter.createForRowCopy(ctx.srcSheetIndex(), ctx.srcSheetName(),
                 anchorDelta[1], SpreadsheetVersion.EXCEL2007.getLastRowIndex(), anchorDelta[0],
                 SpreadsheetVersion.EXCEL2007);
-        String shifted = shiftFormula(formula, ctx.parseWb, ctx.renderWb, ctx.srcSheetIndex, shifter);
+        String shifted = shiftFormula(formula, ctx.parseWb(), ctx.renderWb(), ctx.srcSheetIndex(), shifter);
         return shifted != null ? shifted : formula;
     }
 

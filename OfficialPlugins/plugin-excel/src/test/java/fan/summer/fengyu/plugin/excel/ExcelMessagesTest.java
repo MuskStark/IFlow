@@ -58,4 +58,19 @@ class ExcelMessagesTest {
         assertEquals("工作表未找到：Data，可用工作表：[Alpha, Beta]",
                 msgs.format("ex.util.sheetNotFound", "Data", "[Alpha, Beta]"));
     }
+
+    /**
+     * The row-limit error names the sheet's REAL data-row count ({0}) as well as the cap
+     * ({1}) — naming only the cap is how the pre-fix bug ("超过 500000 行" on a sheet with
+     * a few thousand rows) misled users.
+     */
+    @Test
+    void rowLimitExceededIsLocalizedWithRealCountAndCap() {
+        WorkerLocale.set("en");
+        assertEquals("Sheet has 600,001 data rows, above the supported limit of 500,000 rows",
+                msgs.format("ex.err.rowLimitExceeded", 600001, 500000));
+        WorkerLocale.set("zh");
+        assertEquals("工作表实际数据行数 600,001 行，超过支持的上限 500,000 行",
+                msgs.format("ex.err.rowLimitExceeded", 600001, 500000));
+    }
 }

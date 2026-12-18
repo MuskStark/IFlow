@@ -25,6 +25,12 @@ TREE="$1"
 OUT_DIR="$2"
 VERSION="$3"
 
+# OUT_DIR is used both from the caller's cwd (sha256 sidecar, unzip -Z gate) and from
+# INSIDE $TREE (the zip below) — relative paths double the directory there, so create
+# it and resolve it once, up front, to an absolute path.
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
 for f in \
   "$TREE/fengyu-desktop" \
   "$TREE/resources/app.asar" \
@@ -74,7 +80,6 @@ case "$ARCH_TAG" in
 esac
 
 ZIP_NAME="iFlow-UOS-${VERSION}-linux-${ARCH_TAG}-portable.zip"
-mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR/$ZIP_NAME" "$OUT_DIR/$ZIP_NAME.sha256"
 # -y keeps symlinks as symlinks (the jlink image may contain some); zip stores the Unix mode.
 (cd "$TREE" && zip -y -q -r "$OUT_DIR/$ZIP_NAME" .)

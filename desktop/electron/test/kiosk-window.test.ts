@@ -212,14 +212,14 @@ describe('createKioskWindow window posture', () => {
     expect(webPreferences.partition).toBe('persist:fengyu-kiosk-lobby_lobby_.._x')
   })
 
-  it('registers permission handlers that deny everything except fullscreen', () => {
-    const handle = createKioskWindow('wall-1')
+  it('registers permission handlers that deny everything except the allowlist', () => {
+    const handle = createKioskWindow('wall-1', false, ['fullscreen'])
     void handle
     expect(captured.permissionCheck).not.toBeNull()
     expect(captured.permissionRequest).not.toBeNull()
-    // Deny EVERYTHING on a kiosk except 'fullscreen' (presentation/demo mode via
-    // element.requestFullscreen) — including the clipboard-write and display-capture
-    // allowances the main/AI sessions grant. Unattended third-party content.
+    // Deny EVERYTHING on a kiosk except the entry's allowlist ('fullscreen' — presentation/
+    // demo mode via element.requestFullscreen) — including the clipboard-write and
+    // display-capture allowances the main/AI sessions grant. Unattended third-party content.
     const denied = [
       'geolocation', 'media', 'mediaKeySystem', 'clipboard-sanitized-write', 'display-capture',
       'notifications', 'pointerLock', 'window-management', 'accessibility-events', 'idle-detection',
@@ -240,6 +240,24 @@ describe('createKioskWindow window posture', () => {
       ...denied.map((permission) => ({ permission, allow: false })),
       { permission: 'fullscreen', allow: true },
     ])
+  })
+
+  it('grants only what the kiosk entry allowlists: permissions:[] denies even fullscreen', () => {
+    const handle = createKioskWindow('wall-1', false, [])
+    void handle
+    const origin = 'https://kiosk.example.com/'
+    for (const permission of ['fullscreen', 'geolocation', 'media']) {
+      expect(captured.permissionCheck!(null, permission, origin, {})).toBe(false)
+      captured.permissionRequest!(null, permission, (allow) => expect(allow).toBe(false), {})
+    }
+  })
+
+  it('defaults to the fullscreen allowlist when the entry passes no list (back-compat)', () => {
+    const handle = createKioskWindow('wall-1')
+    void handle
+    const origin = 'https://kiosk.example.com/'
+    expect(captured.permissionCheck!(null, 'fullscreen', origin, {})).toBe(true)
+    expect(captured.permissionCheck!(null, 'media', origin, {})).toBe(false)
   })
 })
 
@@ -413,6 +431,9 @@ describe('kiosk window handle surface', () => {
     expect(handle.title()).toBe('Board')
     captured.executeJavaScript.mockResolvedValueOnce(4)
     await expect(handle.evaluate('2+2')).resolves.toBe(4)
+    // kiosk_eval runs with the user-gesture flag through to executeJavaScript.
+    await handle.evaluate('pickFile()', true)
+    expect(captured.executeJavaScript).toHaveBeenLastCalledWith('pickFile()', true)
   })
 
   it('processHeapUsedMb converts the kB working set to MB', async () => {
@@ -479,7 +500,7 @@ describe('kiosk window load failure / navigation surface', () => {
   })
 })
 
-describe('kiosk window zoom + monitor shortcuts', () => {
+describe('kiosk window zoom shortcuts', () => {
   /** The shared before-input-event handler; `input` mirrors Electron's Input shape. */
   const fireKey = (
     input: { type: string; key: string; code?: string; control?: boolean; meta?: boolean; alt?: boolean; shift?: boolean },
@@ -540,21 +561,17 @@ describe('kiosk window zoom + monitor shortcuts', () => {
     expect(commands).toEqual(['reset', 'reset', 'in'])
   })
 
-  it('plain keys, Alt and Shift combos stay with the page (no preventDefault)', () => {
+  it('plain keys and Alt/Shift combos stay with the page (no preventDefault)', () => {
     const handle = createKioskWindow('wall-1')
     handle.setZoomEnabled(true)
-    const commands: string[] = []
-    handle.onZoomCommand((direction) => commands.push(direction))
+    const commands: Array<[string, string]> = []
+    handle.onZoomCommand((direction, source) => commands.push([direction, source]))
     expect(fireKey({ type: 'keyDown', key: '=', control: false }).prevented).toBe(false)
-    expect(fireKey({ type: 'keyDown', key: 'm', alt: true, control: true }).prevented).toBe(true) // monitor
+    // Ctrl/Cmd+Alt+M belonged to the removed monitoring panel — it reaches the page now.
+    expect(fireKey({ type: 'keyDown', key: 'm', alt: true, control: true }).prevented).toBe(false)
     expect(fireKey({ type: 'keyDown', key: '=', alt: true, control: true }).prevented).toBe(false)
     expect(fireKey({ type: 'keyDown', key: '=', shift: true, control: true }).prevented).toBe(false)
     expect(commands).toEqual([])
-    // And the monitor shortcut fired exactly once from the Alt combo above.
-    const toggles: number[] = []
-    handle.onMonitorToggle(() => toggles.push(1))
-    fireKey({ type: 'keyDown', key: 'm', code: 'KeyM', meta: true, alt: true })
-    expect(toggles).toHaveLength(1)
   })
 
   it('disabled zoom (allowZoom:false) lets the keys fall through to the page', () => {

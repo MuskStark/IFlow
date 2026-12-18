@@ -21,7 +21,8 @@ import java.util.Map;
  *
  * <pre>POST /api/plugin-runtime/{pluginId}/kiosk
  * X-Kiosk-Token: &lt;per-plugin scoped credential from FENGYU_KIOSK_BROKER_TOKEN&gt;
- * {"method": "kiosk_open|kiosk_close|kiosk_status|kiosk_reload", "params": {...}}</pre>
+ * {"method": "kiosk_open|kiosk_close|kiosk_status|kiosk_reload|kiosk_navigate|kiosk_eval|
+ *             kiosk_inject|kiosk_remove_inject|kiosk_set_zoom", "params": {...}}</pre>
  *
  * <p>Auth model: the {@code X-FengYu-Token} launch token deliberately does NOT protect this
  * path ({@code TokenAuthFilter} exempts the exact POST shape) because workers never hold the
@@ -39,8 +40,13 @@ import java.util.Map;
 public class PluginKioskController {
     private static final Logger log = LoggerFactory.getLogger(PluginKioskController.class);
 
-    /** Generous for a kiosk request (url + limits + login) yet bounds a hostile local caller. */
-    static final int MAX_PAYLOAD_BYTES = 256 * 1024;
+    /**
+     * Generous for a kiosk request (url + limits + login) yet bounds a hostile local caller.
+     * Sized so one shell-side injection/eval item of up to 256 KiB still fits after JSON
+     * escaping (control characters cost up to 6x, quotes/newlines 2x) alongside the rest of
+     * the envelope.
+     */
+    static final int MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 
     private static final ObjectMapper JSON = JsonMapper.builder().findAndAddModules().build();
     private static final TypeReference<Map<String, Object>> INPUT_MAP = new TypeReference<>() {};

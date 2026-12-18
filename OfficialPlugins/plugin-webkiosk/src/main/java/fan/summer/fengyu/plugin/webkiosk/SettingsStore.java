@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -78,6 +80,7 @@ class SettingsStore {
     /** Fields a hand-edited or older file may leave zeroed fall back to their defaults. */
     static KioskSettings normalize(KioskSettings loaded) {
         KioskSettings d = KioskSettings.defaults();
+        List<KioskSettings.EnterStep> steps = normalizeSteps(loaded.enterSteps());
         return new KioskSettings(
                 loaded.url() == null ? "" : loaded.url(),
                 loaded.heapLimitMb() <= 0 ? d.heapLimitMb() : loaded.heapLimitMb(),
@@ -86,7 +89,29 @@ class SettingsStore {
                 loaded.checkIntervalSeconds() <= 0 ? d.checkIntervalSeconds() : loaded.checkIntervalSeconds(),
                 loaded.minReloadIntervalSeconds() <= 0 ? d.minReloadIntervalSeconds() : loaded.minReloadIntervalSeconds(),
                 loaded.autoRelaunch(),
-                loaded.autoLogin() == null ? KioskSettings.LoginSettings.DISABLED : loaded.autoLogin());
+                loaded.autoLogin() == null ? KioskSettings.LoginSettings.DISABLED : loaded.autoLogin(),
+                steps,
+                loaded.enterStepsEnabled(),
+                loaded.enterDoneUrlPattern() == null ? "" : loaded.enterDoneUrlPattern());
+    }
+
+    /**
+     * Steps a hand-edited or older file may carry in a half-written shape (null list, null fields)
+     * fall back to safe values: null list → none, blank selectors dropped, waitMs clamped into
+     * range (a missing field deserializes as 0 = no delay), required as read (missing → false).
+     */
+    static List<KioskSettings.EnterStep> normalizeSteps(List<KioskSettings.EnterStep> raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        List<KioskSettings.EnterStep> steps = new ArrayList<>(raw.size());
+        for (KioskSettings.EnterStep step : raw) {
+            if (step == null || step.selector() == null || step.selector().isBlank()) continue;
+            int waitMs = Math.max(KioskSettings.WAIT_MS_MIN,
+                    Math.min(KioskSettings.WAIT_MS_MAX, step.waitMs()));
+            steps.add(new KioskSettings.EnterStep(step.selector().trim(), waitMs, step.required()));
+        }
+        return List.copyOf(steps);
     }
 
     private static void restrictToOwner(Path path) {

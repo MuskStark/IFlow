@@ -9,17 +9,15 @@ import { dirname, join } from 'node:path'
  *    trackpad pinch fires it dozens of times per second — ungated ×1.1 steps would jump
  *    from 100 % to 400 % in a flick, so wheel/pinch commands coalesce to one step per
  *    window while keyboard shortcuts stay unthrottled, exactly like a browser);
- *  - the persisted zoom state file: per-origin zoom factors (keyed by kiosk id + origin)
- *    and per-kiosk monitoring-panel visibility, written as one small JSON document under
- *    the app's userData directory so both survive reloads, crash relaunches and app
- *    restarts. Chromium's own HostZoomMap is NOT relied on — Electron gives no guarantee
- *    it persists across restarts, so the factor is re-applied by the kiosk entry after
- *    every committed navigation.
+ *  - the persisted zoom state file: per-origin zoom factors (keyed by kiosk id + origin),
+ *    written as one small JSON document under the app's userData directory so they survive
+ *    reloads, crash relaunches and app restarts. Chromium's own HostZoomMap is NOT relied
+ *    on — Electron gives no guarantee it persists across restarts, so the factor is
+ *    re-applied by the kiosk entry after every committed navigation.
  *
- * The page-side zoom indicator script is also built here (a closed shadow-DOM badge that
- * the main process pokes on every change; it fades itself after ~1.5 s and is invisible
- * otherwise). Like the exit overlay, the indicator scales itself down by the page zoom
- * factor so it keeps a constant on-screen size.
+ * Zoom is window-level INPUT handling, so it lives in the shell; there is deliberately no
+ * on-screen zoom indicator any more (UI-ish chrome belongs to plugins — they can render
+ * their own from the `fengyu:kiosk` `zoom` events).
  */
 
 /** Multiplicative keyboard step (Chrome-like ±10 %). */
@@ -32,8 +30,6 @@ export const ZOOM_RESET = 1
 
 /** Wheel/pinch commands coalesce to at most one step per this window. */
 export const WHEEL_STEP_INTERVAL_MS = 150
-/** How long the zoom indicator stays visible after a change. */
-export const ZOOM_INDICATOR_MS = 1_500
 
 export type ZoomDirection = 'in' | 'out' | 'reset'
 
@@ -56,11 +52,6 @@ export function stepZoom(current: number, direction: ZoomDirection): number {
   if (direction === 'reset') return ZOOM_RESET
   const step = direction === 'in' ? ZOOM_STEP : 1 / ZOOM_STEP
   return clampZoom(current * step)
-}
-
-/** Display percent for a factor (1.1 → "110"). */
-export function zoomPercent(factor: number): number {
-  return Math.round(factor * 100)
 }
 
 /**
@@ -95,7 +86,7 @@ export function zoomOriginKey(url: string): string | null {
   }
 }
 
-// ── persisted kiosk state (zoom per origin + monitor visibility per kiosk) ─────────
+// ── persisted kiosk zoom state ──────────────────────────────────────────────────────
 
 const STATE_VERSION = 1
 
@@ -103,17 +94,16 @@ export interface KioskStateFile {
   version: number
   /** kiosk id → origin → zoom factor (1 is never stored; a reset deletes the key). */
   zoom: Record<string, Record<string, number>>
-  /** kiosk id → monitoring panel visible. */
-  monitor: Record<string, boolean>
 }
 
-const EMPTY_STATE: KioskStateFile = { version: STATE_VERSION, zoom: {}, monitor: {} }
+const EMPTY_STATE: KioskStateFile = { version: STATE_VERSION, zoom: {} }
 
 /**
- * The persisted kiosk UI state. Reads are lazy (the file is small and hits happen once
+ * The persisted kiosk zoom state. Reads are lazy (the file is small and hits happen once
  * per navigation/open); writes are atomic (temp file + rename) and synchronous — zoom
  * steps land at most a few times per second thanks to the wheel gate, so write-through
- * needs no debounce.
+ * needs no debounce. Older files may still carry a `monitor` record from the removed
+ * monitoring panel; unknown keys are ignored and dropped on the next write.
  */
 export class KioskStateStore {
   private cached: KioskStateFile | null = null
@@ -140,18 +130,6 @@ export class KioskStateStore {
     this.write(state)
   }
 
-  /** Persisted monitoring-panel visibility for the kiosk; null when never toggled. */
-  loadMonitorVisible(kioskId: string): boolean | null {
-    const value = this.read().monitor[kioskId]
-    return typeof value === 'boolean' ? value : null
-  }
-
-  saveMonitorVisible(kioskId: string, visible: boolean): void {
-    const state = this.read()
-    state.monitor[kioskId] = visible
-    this.write(state)
-  }
-
   private read(): KioskStateFile {
     if (this.cached) return this.cached
     try {
@@ -160,14 +138,13 @@ export class KioskStateStore {
         this.cached = {
           version: STATE_VERSION,
           zoom: isRecord(parsed.zoom) ? parsed.zoom : {},
-          monitor: isRecord(parsed.monitor) ? (parsed.monitor as Record<string, boolean>) : {},
         }
         return this.cached
       }
     } catch {
       // Missing or unreadable file — start from the empty state (first run / corruption).
     }
-    this.cached = { version: STATE_VERSION, zoom: {}, monitor: {} }
+    this.cached = { ...EMPTY_STATE, zoom: {} }
     return this.cached
   }
 
@@ -194,69 +171,14 @@ export function defaultKioskStateFile(userDataDir: string): string {
   return join(userDataDir, 'kiosk-state.json')
 }
 
-// ── page-side zoom indicator ────────────────────────────────────────────────────────
-
-export interface KioskZoomIndicatorParams {
-  /** true → Chinese copy, false → English copy. */
-  zh: boolean
-}
+// ── overlay scale ───────────────────────────────────────────────────────────────────
 
 /**
- * The zoom indicator, injected once per document: a small "110 %" badge pinned to the
- * top-right (below the exit overlay), in a CLOSED shadow root so page CSS cannot restyle
- * or hide it. Invisible by default; `window.__fengyuKioskZoomHint(pct)` shows it and fades
- * it out again after ~1.5 s. `window.__fengyuKioskZoomScale(f)` compensates the page zoom
- * so the badge keeps a constant on-screen size (same contract as the exit overlay).
- */
-export function buildZoomIndicatorScript(p: KioskZoomIndicatorParams): string {
-  const label = p.zh ? '页面缩放' : 'Zoom'
-  return `(function () {
-  if (window.__fengyuKioskZoomHost) return;
-  window.__fengyuKioskZoomHost = true;
-  var host = document.createElement('div');
-  host.id = 'fengyu-kiosk-zoom-host';
-  document.documentElement.appendChild(host);
-  var shadow = host.attachShadow({ mode: 'closed' });
-  var style = document.createElement('style');
-  style.textContent = [
-    ':host{all:initial}',
-    ':host{position:fixed;top:96px;right:12px;z-index:2147483647;pointer-events:none;'
-      + 'transform-origin:top right;'
-      + 'font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}',
-    '#fengyu-kiosk-zoom-badge{opacity:0;visibility:hidden;transition:opacity .35s ease;'
-      + 'background:rgba(17,24,39,.85);color:#fff;font-size:12px;line-height:1.4;'
-      + 'padding:4px 10px;border-radius:999px;white-space:nowrap}',
-    '#fengyu-kiosk-zoom-badge.show{opacity:.9;visibility:visible}',
-    '#fengyu-kiosk-zoom-badge small{opacity:.7;margin-right:4px}',
-  ].join('\\n');
-  shadow.appendChild(style);
-  var badge = document.createElement('div');
-  badge.id = 'fengyu-kiosk-zoom-badge';
-  var name = document.createElement('small');
-  name.textContent = ${JSON.stringify(label)};
-  badge.appendChild(name);
-  var value = document.createElement('span');
-  badge.appendChild(value);
-  shadow.appendChild(badge);
-  var hideTimer = null;
-  window.__fengyuKioskZoomHint = function (pct) {
-    if (typeof pct !== 'number' || pct <= 0) { badge.classList.remove('show'); return; }
-    value.textContent = Math.round(pct) + '%';
-    badge.classList.add('show');
-    if (hideTimer) clearTimeout(hideTimer);
-    hideTimer = setTimeout(function () { badge.classList.remove('show'); }, ${ZOOM_INDICATOR_MS});
-  };
-  window.__fengyuKioskZoomScale = function (f) {
-    host.style.transform = (f && f > 1.001) ? 'scale(' + (1 / f) + ')' : '';
-  };
-})();`
-}
-
-/**
- * Apply the zoom-compensation transform to the exit overlay and the zoom indicator hosts
- * (both are anchored top-right). The monitoring panel compensates itself from its update
- * payload. Called after every overlay injection and zoom change so the overlays keep a
- * constant on-screen size while the page layout zooms.
+ * Apply the zoom-compensation transform to the exit overlay host so shell chrome keeps a
+ * constant on-screen size while the page layout zooms. Called after every overlay
+ * injection and zoom change. (The removed monitoring panel and zoom indicator used to
+ * compensate themselves the same way; plugins rendering their own chrome can scale it from
+ * the `fengyu:kiosk` `zoom` events.)
  */
 export function buildOverlayScaleScript(factor: number): string {
   const transform = factor > 1.001 ? `scale(${round4(1 / factor)})` : ''
@@ -264,7 +186,5 @@ export function buildOverlayScaleScript(factor: number): string {
   var t = ${JSON.stringify(transform)};
   var exit = document.getElementById('fengyu-kiosk-exit-host');
   if (exit) { exit.style.transformOrigin = 'top right'; exit.style.transform = t; }
-  var zoom = document.getElementById('fengyu-kiosk-zoom-host');
-  if (zoom) { zoom.style.transformOrigin = 'top right'; zoom.style.transform = t; }
 })();`
 }

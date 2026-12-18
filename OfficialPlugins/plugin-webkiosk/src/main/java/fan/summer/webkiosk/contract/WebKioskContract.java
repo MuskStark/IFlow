@@ -6,6 +6,8 @@ import fan.summer.fengyu.sdk.contract.FengYuField;
 import fan.summer.fengyu.sdk.contract.FengYuRpc;
 import fan.summer.fengyu.sdk.contract.FengYuSensitive;
 
+import java.util.List;
+
 /**
  * Code-first RPC contract for the Web Kiosk plugin. The DevKit annotation processor extracts
  * this interface at compile time; the CLI Manifest Compiler merges it with
@@ -30,7 +32,7 @@ public interface WebKioskContract {
     StatusOutput stop(StopInput input, RpcContext context);
 
     @FengYuRpc(name = "status",
-            description = "Report the kiosk state: running flag, state (running | stopped | restarting), page URL/title, login state, heap and DOM usage against the thresholds, reload counter, last reload reason, effective zoom factor and last error.")
+            description = "Report the kiosk state: running flag, state (running | stopped | restarting), page URL/title, login state, heap and DOM usage against the thresholds, reload counter with the last reload time, effective zoom factor, uptime, last auto-enter run result, injection support and last error.")
     StatusOutput status(StatusInput input, RpcContext context);
 
     @FengYuRpc(name = "reload",
@@ -42,8 +44,13 @@ public interface WebKioskContract {
     KioskConfig getSettings(GetSettingsInput input, RpcContext context);
 
     @FengYuRpc(name = "saveSettings",
-            description = "Validate and persist the kiosk settings. Null/blank fields keep their current value; everything applies at the next start of the kiosk window.")
+            description = "Validate and persist the kiosk settings. Null/blank fields keep their current value. Ordinary kiosk settings apply at the next start; the auto-enter steps and the on-screen monitoring panel are re-injected into a running kiosk right away.")
     KioskConfig saveSettings(SaveSettingsInput input, RpcContext context);
+
+    @FengYuRpc(name = "retryEnterSteps",
+            description = "Re-run the auto-enter step list on the live kiosk page right now: the page script re-walks the steps without a reload. Requires the iFlow desktop app with injection support.",
+            timeoutSeconds = 30)
+    StatusOutput retryEnterSteps(RetryInput input, RpcContext context);
 
     // ---- inputs -------------------------------------------------------------
 
@@ -55,6 +62,8 @@ public interface WebKioskContract {
     record StopInput() {}
 
     record StatusInput() {}
+
+    record RetryInput() {}
 
     record ReloadInput(
             @FengYuField(description = "Free-text reason recorded with the reload (shown in the status and the log).")
@@ -111,7 +120,28 @@ public interface WebKioskContract {
             String submitSelector,
 
             @FengYuField(description = "Regular expression matched against the page URL to recognise the login page.")
-            String loginUrlPattern
+            String loginUrlPattern,
+
+            @FengYuField(description = "Auto-enter steps that drive the kiosk back to its dashboard view (log in, open a tab, press a button). Replaces the saved list; null keeps it. At most 20 steps; each waits waitMs (0-60000, default 500), then clicks the first visible element matching selector. A required step aborts the run when its selector never appears within 15 s.")
+            List<EnterStepInput> enterSteps,
+
+            @FengYuField(description = "Run the auto-enter steps on every page load and SPA navigation.")
+            Boolean enterStepsEnabled,
+
+            @FengYuField(description = "Optional regular expression: while the page URL matches it, the auto-enter steps stop running.")
+            String enterDoneUrlPattern
+    ) {}
+
+    /** One auto-enter step as saved by the panel; {@code selector} is a CSS selector. */
+    record EnterStepInput(
+            @FengYuField(description = "CSS selector of the element to click.")
+            String selector,
+
+            @FengYuField(description = "Milliseconds to wait before looking for the element (0-60000, default 500).")
+            Integer waitMs,
+
+            @FengYuField(description = "true when the run must abort (reported as failed) if the element never appears.")
+            Boolean required
     ) {}
 
     // ---- outputs ------------------------------------------------------------
@@ -162,7 +192,28 @@ public interface WebKioskContract {
             boolean autoRelaunch,
 
             @FengYuField(description = "Automatic login form settings.")
-            LoginConfig autoLogin
+            LoginConfig autoLogin,
+
+            @FengYuField(description = "Saved auto-enter steps (selector, waitMs before the click, required flag).")
+            List<EnterStepConfig> enterSteps,
+
+            @FengYuField(description = "true when the auto-enter steps run on every page load and SPA navigation.")
+            boolean enterStepsEnabled,
+
+            @FengYuField(description = "Optional regex: while the page URL matches it, the auto-enter steps stop running.", nullable = true)
+            String enterDoneUrlPattern
+    ) {}
+
+    /** One saved auto-enter step (the config-facing view of {@link EnterStepInput}). */
+    record EnterStepConfig(
+            @FengYuField(description = "CSS selector of the element to click.", required = true)
+            String selector,
+
+            @FengYuField(description = "Milliseconds to wait before looking for the element.")
+            int waitMs,
+
+            @FengYuField(description = "true when the run aborts (reported as failed) if the element never appears.")
+            boolean required
     ) {}
 
     record StatusOutput(
@@ -202,8 +253,23 @@ public interface WebKioskContract {
             @FengYuField(description = "Reason of the most recent reload.", nullable = true)
             String lastReloadReason,
 
+            @FengYuField(description = "Seconds since the kiosk was started (0 when the desktop app does not report it).")
+            long uptimeSeconds,
+
+            @FengYuField(description = "Epoch ms of the most recent reload; null when never reloaded or when the desktop app does not report it.", nullable = true)
+            Long lastReloadAt,
+
             @FengYuField(description = "Most recent guard/relaunch error.", nullable = true)
             String lastError,
+
+            @FengYuField(description = "not-run | running | done | failed:<step index> — result of the last auto-enter run on the kiosk page.", nullable = true)
+            String lastEnterResult,
+
+            @FengYuField(description = "Short reason for the last auto-enter run result.", nullable = true)
+            String lastEnterReason,
+
+            @FengYuField(description = "true when the desktop app supports the plugin's page injections (monitoring panel, zoom badge, auto-enter steps); false means this desktop app build is too old and must be upgraded.")
+            boolean injectionSupported,
 
             @FengYuField(description = "Settings currently saved for the kiosk.")
             KioskConfig config

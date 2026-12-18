@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,13 +25,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Broker contract tests, with the Electron bridge faked by a local {@code HttpServer} — no
- * desktop shell involved. Covers routing, id forcing, the method allowlist, the unavailable
- * bridge result, url validation, and the guarantee that {@code login.password} never reaches
- * the response or the log.
+ * desktop shell involved. Covers the generic method allowlist routing, id forcing, the
+ * official-plugin privilege gate for {@code kiosk_eval}/{@code kiosk_inject} and for a
+ * {@code kiosk_open} carrying an {@code inject} array, url validation for open/navigate, the
+ * unavailable bridge result, and the guarantee that neither the login password nor
+ * injected/eval script content ever reaches the response or the log.
  */
 class PluginKioskServiceTest {
 
     private static final String PLUGIN_ID = "fan.summer.webkiosk";
+
+    /** The ops any installed plugin may use for its own kiosk. */
+    private static final Set<String> NON_PRIVILEGED = Set.of(
+            "kiosk_open", "kiosk_close", "kiosk_status", "kiosk_reload",
+            "kiosk_navigate", "kiosk_remove_inject", "kiosk_set_zoom");
 
     private com.sun.net.httpserver.HttpServer bridge;
     private String receivedToken;
@@ -61,6 +69,12 @@ class PluginKioskServiceTest {
         return new PluginKioskService(new BrowserBridgeClient(bridge.getAddress().getPort(), "bridge-secret"));
     }
 
+    private PluginKioskService serviceAgainstBridge(boolean official) throws IOException {
+        startBridge();
+        return new PluginKioskService(new BrowserBridgeClient(bridge.getAddress().getPort(), "bridge-secret"),
+                id -> official);
+    }
+
     @Test
     void forwardsAllowedMethodsToTheBridgeWithTheBridgeToken() throws Exception {
         PluginKioskService service = serviceAgainstBridge();
@@ -89,25 +103,127 @@ class PluginKioskServiceTest {
     }
 
     @Test
-    void onlyTheFourBridgeOpsAreForwarded() throws Exception {
+    void onlyTheGenericBridgeOpsAreForwarded() throws Exception {
         PluginKioskService service = serviceAgainstBridge();
 
-        for (String method : List.of("browser_navigate", "kiosk_exec", "eval_js", "")) {
+        for (String method : List.of("browser_navigate", "kiosk_exec", "kiosk_monitor", "eval_js", "")) {
             Map<String, Object> result = service.invoke(PLUGIN_ID, method, Map.of("url", "https://x"));
             assertEquals(Boolean.FALSE, result.get("success"), method);
             assertEquals("INVALID_METHOD", result.get("code"), method);
         }
         assertNull(receivedBody, "a rejected method must never reach the bridge");
-        assertEquals("kiosk_close, kiosk_open, kiosk_reload, kiosk_status",
+        assertEquals("kiosk_close, kiosk_eval, kiosk_inject, kiosk_navigate, kiosk_open, "
+                        + "kiosk_reload, kiosk_remove_inject, kiosk_set_zoom, kiosk_status",
                 String.join(", ", PluginKioskProtocol.METHODS.stream().sorted().toList()));
+    }
+
+    /**
+     * The privileged ops are official-only: a non-official plugin gets an in-band FORBIDDEN
+     * and NOTHING is forwarded — not even when the bridge would be reachable.
+     */
+    @Test
+    void privilegedOpsAreForbiddenForNonOfficialPluginsAndNeverForwarded() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(false);
+
+        for (String method : List.of("kiosk_eval", "kiosk_inject")) {
+            Map<String, Object> result = service.invoke(PLUGIN_ID, method,
+                    Map.of("script", "document.title", "name", "x", "css", ".x{}"));
+            assertEquals(Boolean.FALSE, result.get("success"), method);
+            assertEquals("FORBIDDEN", result.get("code"), method);
+        }
+        assertNull(receivedBody, "a FORBIDDEN call must never reach the bridge");
+
+        // Authorization precedes availability: FORBIDDEN even with no desktop shell attached.
+        PluginKioskService shellLess = new PluginKioskService(null, id -> false);
+        for (String method : List.of("kiosk_eval", "kiosk_inject")) {
+            assertEquals("FORBIDDEN", shellLess.invoke(PLUGIN_ID, method, Map.of()).get("code"), method);
+        }
+    }
+
+    /** The same privileged ops ARE forwarded (with the forced id) for an official plugin. */
+    @Test
+    void privilegedOpsAreForwardedForOfficialPlugins() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(true);
+
+        assertEquals(Boolean.TRUE, service.invoke(PLUGIN_ID, "kiosk_eval",
+                Map.of("script", "1+1")).get("success"));
+        assertTrue(receivedBody.contains("\"method\":\"kiosk_eval\""));
+        assertTrue(receivedBody.contains("\"id\":\"" + PLUGIN_ID + "\""));
+
+        assertEquals(Boolean.TRUE, service.invoke(PLUGIN_ID, "kiosk_inject",
+                Map.of("name", "badge", "css", ".badge{}")).get("success"));
+        assertTrue(receivedBody.contains("\"method\":\"kiosk_inject\""));
+        assertTrue(receivedBody.contains("\"name\":\"badge\""));
+    }
+
+    /** Everything else stays available to a non-official plugin for its own kiosk. */
+    @Test
+    void nonPrivilegedOpsAreForwardedForNonOfficialPlugins() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(false);
+
+        for (String method : List.of("kiosk_close", "kiosk_status", "kiosk_remove_inject", "kiosk_set_zoom")) {
+            Map<String, Object> result = service.invoke(PLUGIN_ID, method, Map.of());
+            assertEquals(Boolean.TRUE, result.get("success"), method);
+        }
+    }
+
+    /**
+     * {@code kiosk_open} is privileged exactly when its params carry a non-empty {@code inject}
+     * array: the shell installs those scripts on every page load, so it is a batched
+     * {@code kiosk_inject} and must not bypass the official-only gate through the open op.
+     */
+    @Test
+    void kioskOpenWithInjectIsForbiddenForNonOfficialPluginsAndNeverForwarded() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(false);
+
+        Map<String, Object> result = service.invoke(PLUGIN_ID, "kiosk_open", Map.of(
+                "url", "https://example.com",
+                "inject", List.of(Map.of("name", "badge", "css", ".badge{}", "script", "SECRET-SCRIPT"))));
+        assertEquals(Boolean.FALSE, result.get("success"));
+        assertEquals("FORBIDDEN", result.get("code"));
+        assertNull(receivedBody, "a FORBIDDEN kiosk_open(inject) must never reach the bridge");
+
+        // Authorization precedes availability: FORBIDDEN even with no desktop shell attached.
+        PluginKioskService shellLess = new PluginKioskService(null, id -> false);
+        assertEquals("FORBIDDEN", shellLess.invoke(PLUGIN_ID, "kiosk_open", Map.of(
+                "url", "https://example.com",
+                "inject", List.of(Map.of("name", "badge", "css", ".badge{}")))).get("code"));
+    }
+
+    /** A non-official plugin may still kiosk_open WITHOUT injections (or with an empty list). */
+    @Test
+    void kioskOpenWithoutInjectStaysAvailableForNonOfficialPlugins() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(false);
+
+        assertEquals(Boolean.TRUE, service.invoke(PLUGIN_ID, "kiosk_open",
+                Map.of("url", "https://example.com")).get("success"));
+        assertTrue(receivedBody.contains("\"method\":\"kiosk_open\""));
+
+        assertEquals(Boolean.TRUE, service.invoke(PLUGIN_ID, "kiosk_open",
+                Map.of("url", "https://example.com", "inject", List.of())).get("success"));
+    }
+
+    /** An official plugin's kiosk_open.inject IS forwarded (with the forced id). */
+    @Test
+    void kioskOpenWithInjectIsForwardedForOfficialPlugins() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(true);
+
+        Map<String, Object> result = service.invoke(PLUGIN_ID, "kiosk_open", Map.of(
+                "url", "https://example.com",
+                "inject", List.of(Map.of("name", "badge", "css", ".badge{}"))));
+        assertEquals(Boolean.TRUE, result.get("success"));
+        assertTrue(receivedBody.contains("\"method\":\"kiosk_open\""));
+        assertTrue(receivedBody.contains("\"inject\":[{"));
+        assertTrue(receivedBody.contains("\"id\":\"" + PLUGIN_ID + "\""));
     }
 
     @Test
     void desktopUnavailableReturnsAStructuredTypedResultInsteadOfThrowing() {
-        // No bridge configured: backend started without the Electron shell.
-        PluginKioskService service = new PluginKioskService(null);
+        // No bridge configured: backend started without the Electron shell. (The privileged
+        // ops answer FORBIDDEN before availability — see the privilege test above.)
+        PluginKioskService service = new PluginKioskService((BrowserBridgeClient) null);
 
-        for (String method : PluginKioskProtocol.METHODS) {
+        for (String method : NON_PRIVILEGED) {
             Map<String, Object> result = service.invoke(PLUGIN_ID, method, Map.of());
             assertEquals(Boolean.FALSE, result.get("success"), method);
             assertEquals("DESKTOP_UNAVAILABLE", result.get("code"), method);
@@ -116,23 +232,27 @@ class PluginKioskServiceTest {
     }
 
     @Test
-    void kioskOpenRequiresAnAbsoluteHttpOrHttpsUrl() throws Exception {
+    void kioskOpenAndNavigateRequireAnAbsoluteHttpOrHttpsUrl() throws Exception {
         PluginKioskService service = serviceAgainstBridge();
 
-        for (Object bad : new Object[] {null, "", "//example.com/x", "ftp://example.com",
-                "file:///etc/passwd", "https://", 42}) {
-            Map<String, Object> params = new LinkedHashMap<>();
-            if (bad != null) params.put("url", bad);
-            Map<String, Object> result = service.invoke(PLUGIN_ID, "kiosk_open", params);
-            assertEquals(Boolean.FALSE, result.get("success"), String.valueOf(bad));
-            assertEquals("INVALID_PARAMS", result.get("code"), String.valueOf(bad));
+        for (String method : List.of("kiosk_open", "kiosk_navigate")) {
+            for (Object bad : new Object[] {null, "", "//example.com/x", "ftp://example.com",
+                    "file:///etc/passwd", "https://", 42}) {
+                Map<String, Object> params = new LinkedHashMap<>();
+                if (bad != null) params.put("url", bad);
+                Map<String, Object> result = service.invoke(PLUGIN_ID, method, params);
+                assertEquals(Boolean.FALSE, result.get("success"), method + " " + bad);
+                assertEquals("INVALID_PARAMS", result.get("code"), method + " " + bad);
+            }
+            assertNull(receivedBody, "an invalid url must never reach the bridge");
         }
-        assertNull(receivedBody, "an invalid url must never reach the bridge");
 
-        for (String good : List.of("https://grafana.example.com/d/dashboard",
-                "http://127.0.0.1:8080/panel", "HTTPS://EXAMPLE.COM/DASH")) {
-            Map<String, Object> result = service.invoke(PLUGIN_ID, "kiosk_open", Map.of("url", good));
-            assertEquals(Boolean.TRUE, result.get("success"), good);
+        for (String method : List.of("kiosk_open", "kiosk_navigate")) {
+            for (String good : List.of("https://grafana.example.com/d/dashboard",
+                    "http://127.0.0.1:8080/panel", "HTTPS://EXAMPLE.COM/DASH")) {
+                Map<String, Object> result = service.invoke(PLUGIN_ID, method, Map.of("url", good));
+                assertEquals(Boolean.TRUE, result.get("success"), method + " " + good);
+            }
         }
     }
 
@@ -179,10 +299,14 @@ class PluginKioskServiceTest {
         assertTrue(receivedBody.contains("s3cret-value"));
     }
 
-    /** THE central secrecy assertion: no log event, at any level, ever carries the password. */
+    /**
+     * THE central secrecy assertion: no log event, at any level, ever carries the login
+     * password, an eval script or injected css/script content (values are never logged —
+     * only the param KEYS are).
+     */
     @Test
-    void loginPasswordNeverAppearsInAnyLogEvent() throws Exception {
-        PluginKioskService service = serviceAgainstBridge();
+    void passwordsAndScriptContentNeverAppearInAnyLogEvent() throws Exception {
+        PluginKioskService service = serviceAgainstBridge(true);
         Logger logger = (Logger) LoggerFactory.getLogger(PluginKioskService.class);
         ListAppender<ILoggingEvent> events = new ListAppender<>();
         events.start();
@@ -191,7 +315,9 @@ class PluginKioskServiceTest {
         try {
             service.invoke(PLUGIN_ID, "kiosk_open", Map.of(
                     "url", "https://example.com",
-                    "login", Map.of("user", "kiosk", "password", "s3cret-value")));
+                    "login", Map.of("user", "kiosk", "password", "s3cret-value"),
+                    "inject", Map.of("name", "badge", "css", "SECRET-CSS-RULES", "script", "SECRET-SCRIPT")));
+            service.invoke(PLUGIN_ID, "kiosk_eval", Map.of("script", "SECRET-EVAL-SCRIPT"));
             // Also exercise the bridge-failure path: error text must stay out of the log too.
             bridge.stop(0);
             bridge = null;
@@ -200,12 +326,15 @@ class PluginKioskServiceTest {
             logger.detachAppender(events);
             logger.setLevel(null);
         }
-        assertTrue(events.list.size() >= 3, "the broker must have logged something to assert on");
+        assertTrue(events.list.size() >= 4, "the broker must have logged something to assert on");
         for (ILoggingEvent event : events.list) {
             StringBuilder rendered = new StringBuilder(event.getFormattedMessage());
             for (Object arg : event.getArgumentArray()) rendered.append(' ').append(arg);
-            assertFalse(rendered.toString().contains("s3cret-value"),
-                    "password leaked via: " + rendered);
+            String line = rendered.toString();
+            assertFalse(line.contains("s3cret-value"), "password leaked via: " + line);
+            for (String script : List.of("SECRET-CSS-RULES", "SECRET-SCRIPT", "SECRET-EVAL-SCRIPT")) {
+                assertFalse(line.contains(script), "script content leaked via: " + line);
+            }
         }
     }
 

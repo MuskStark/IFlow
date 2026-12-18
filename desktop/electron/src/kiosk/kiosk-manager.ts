@@ -19,20 +19,18 @@ import {
   type KioskFailureInfo,
 } from './kiosk-error-page'
 import {
-  buildMonitorPanelScript,
-  buildMonitorPayload,
-  buildMonitorUpdateScript,
-  MONITOR_POLL_MS,
-  MONITOR_REMOVE_SCRIPT,
-} from './kiosk-monitor'
+  buildInjectionCssScript,
+  buildKioskEventScript,
+  type KioskEventDetail,
+  type KioskInjection,
+} from './kiosk-inject'
 import {
   buildOverlayScaleScript,
-  buildZoomIndicatorScript,
+  clampZoom,
   KioskStateStore,
   stepZoom,
-  zoomOriginKey,
-  zoomPercent,
   ZoomWheelGate,
+  zoomOriginKey,
 } from './kiosk-zoom'
 import {
   createKioskWindow,
@@ -60,9 +58,24 @@ export interface KioskConfig {
   /**
    * Browser-style page zoom (Ctrl/Cmd + +/-/0, Ctrl+wheel, pinch). Absent/null defaults to
    * TRUE; false gives the customer a fixed layout: zoom keys and wheel/pinch gestures fall
-   * through to the page untouched and the zoom indicator is never injected.
+   * through to the page untouched, kiosk_set_zoom is a no-op, and nothing is persisted.
    */
   allowZoom: boolean
+  /**
+   * EXTRA web permissions the page may use, enforced by the kiosk session's permission
+   * handlers (see createKioskWindow). Validated at the kiosk-ipc layer — the only accepted
+   * value today is 'fullscreen' (the default), everything else is rejected before a
+   * window exists; an empty list denies every permission.
+   */
+  permissions: string[]
+  /**
+   * Persistent css/script injections (see kiosk-inject.ts) applied by the shell on every
+   * real page load. Declarative: a re-applied kiosk_open REPLACES the whole set with this
+   * list (in array order); imperative add/remove afterwards happens through kiosk_inject /
+   * kiosk_remove_inject. Injection scripts run AT LEAST once per load (a load that settles
+   * without a completion event re-arms the page chrome), so they must be idempotent.
+   */
+  inject: KioskInjection[]
   /**
    * TEST HOOK: create a window that CANNOT surface — no kiosk/fullscreen/always-on-top
    * posture, positioned off-screen, `show: false`, never shown (see buildKioskWindowOptions
@@ -105,6 +118,15 @@ const ERR_ABORTED = -3
 /** How often the entry reads the error-page/overlay button flag from the page. */
 const ACTION_POLL_INTERVAL_MS = 500
 
+/** The outcome of one kiosk_eval round trip (the script itself never comes back here). */
+interface KioskEvalOutcome {
+  ok: boolean
+  /** The JSON-serialisable result; null when undefined or when the eval failed. */
+  value: unknown
+  /** Sanitised failure detail ('' on success) — never the script text. */
+  error: string
+}
+
 /**
  * One kiosk (one id): its config (holding the password), its optional window and guard, and
  * the crash/relaunch + load-retry state machines. Created only through {@link KioskManager},
@@ -121,6 +143,12 @@ const ACTION_POLL_INTERVAL_MS = 500
  * resumes the guard and clears lastError). The error page and the exit overlay both talk
  * back through `window.__fengyuKioskAction` ('retry' | 'exit'), which the entry polls with
  * executeJavaScript and clears — no privileged bridge into the sandboxed page.
+ *
+ * Page chrome is (re)armed after every real page load: the exit overlay (showExit), the
+ * persistent injections (config.inject plus later kiosk_inject additions, in order), and
+ * the zoom-compensation transform. The shell never injects a monitoring panel or zoom
+ * indicator — UI features belong to plugins, driven through the `fengyu:kiosk` events
+ * (see kiosk-inject.ts for the exact event contract).
  */
 export class KioskEntry {
   state: KioskState = 'stopped'
@@ -133,12 +161,19 @@ export class KioskEntry {
   private relaunchBackoff = 0
   private launchStartedAt = 0
   private sessionStartedAt = 0
-  private lastReloadAt = 0
+  /** Epoch ms of the last reload (guard, manual, crash); null = never reloaded. */
+  private lastReloadAt: number | null = null
   private reloadCount = 0
   private lastReloadReason = ''
   private lastError = ''
   private heapUsedMb = 0
   private nodes = 0
+  /** Epoch ms of the last successful guard metrics sample; null = never sampled. */
+  private lastSampledAt: number | null = null
+  /** When this kiosk was started (kiosk_open) — the base of kiosk_status.uptimeSeconds. */
+  private readonly openedAt = Date.now()
+  /** Persistent injections in application order; replaced wholesale by kiosk_open.inject. */
+  private injections: KioskInjection[]
   private loggedIn: 'yes' | 'no' | 'unknown' = 'unknown'
   /** Set once an auto-login submit succeeded; a later navigation then reports 'yes'. */
   private submittedLogin = false
@@ -163,18 +198,9 @@ export class KioskEntry {
    */
   private failureErrorActive = false
 
-  // ── browser-style zoom + monitoring panel ───────────────────────────────────
+  // ── browser-style zoom ──────────────────────────────────────────────────────
   /** Layout zoom factor currently applied (1 = 100 %); reported as kiosk_status.zoomFactor. */
   private currentZoom = 1
-  /** Monitoring panel visibility (the Ctrl/Cmd+Alt+M / kiosk_monitor state). */
-  private monitorVisible: boolean
-  /** The last panel sampling tick failed — the shown values are old until the next success. */
-  private monitorStale = true
-  /** Last panel sample (null = nothing known yet — the panel shows '—'). */
-  private monitorHeapMb: number | null = null
-  private monitorNodes: number | null = null
-  private monitorTimer: ReturnType<typeof setInterval> | null = null
-  private monitorInFlight = false
   /** Rate gate for wheel/pinch zoom commands (keyboard steps stay unthrottled). */
   private readonly zoomWheelGate = new ZoomWheelGate()
 
@@ -185,14 +211,14 @@ export class KioskEntry {
     private readonly onUserExit: () => void = () => this.close(),
     private readonly locale: () => string = systemLocale,
     /**
-     * Persisted per-origin zoom factors + per-kiosk monitoring visibility (a small JSON
-     * under the app's userData, see kiosk-zoom.ts). null (tests) degrades to session-only
-     * state: zoom resets with each launch, the panel starts hidden.
+     * Persisted per-origin zoom factors (a small JSON under the app's userData, see
+     * kiosk-zoom.ts). null (tests) degrades to session-only state: zoom resets with each
+     * launch.
      */
     private readonly store: KioskStateStore | null = null,
   ) {
     this.config = config
-    this.monitorVisible = store?.loadMonitorVisible(config.id) ?? false
+    this.injections = [...config.inject]
   }
 
   /** Re-read after launch()/reapply(): TS cannot narrow a field mutated across awaits. */
@@ -212,17 +238,17 @@ export class KioskEntry {
     this.retryBackoff = 0
     this.failureErrorActive = false
     this.closing = false
-    this.state = 'restarting'
+    this.setState('restarting')
     let handle: KioskWindowHandle
     try {
-      handle = this.createWindow(this.config.id, this.config.hidden)
+      handle = this.createWindow(this.config.id, this.config.hidden, this.config.permissions)
     } catch (e) {
       this.lastError = `window creation failed: ${safeMessage(e)}`
       if (this.config.autoRelaunch) {
-        this.state = 'restarting'
+        this.setState('restarting')
         this.scheduleRelaunch()
       } else {
-        this.state = 'stopped'
+        this.setState('stopped')
       }
       return
     }
@@ -241,9 +267,7 @@ export class KioskEntry {
     handle.onEscapeHold(() => this.requestExit())
     handle.setZoomEnabled(this.zoomAllowed())
     handle.onZoomCommand((direction, source) => this.onZoomCommand(direction, source))
-    handle.onMonitorToggle(() => this.setMonitorVisible(!this.monitorVisible))
     this.currentZoom = 1 // the persisted factor is re-applied by applyZoomForUrl on did-navigate
-    this.monitorStale = true
     // Listens for the exit-overlay 'exit' flag while running and the error page's
     // 'retry'/'exit' flags while failing; polls are no-ops unless one of the two applies.
     this.startActionPoll()
@@ -270,24 +294,168 @@ export class KioskEntry {
   }
 
   /**
-   * All page chrome (re)armed after a successful load: the exit overlay + action poll, the
-   * zoom indicator (allowZoom only), the monitoring panel when visible, and the zoom
-   * compensation transform that keeps every overlay at a constant on-screen size.
+   * All page chrome (re)armed after a successful load, in order: the `fengyu:kiosk` 'load'
+   * event (which also installs the replay bootstrap, see kiosk-inject.ts), the exit overlay
+   * + action poll, the persistent injections, and finally the zoom compensation transform
+   * that keeps the overlay at a constant on-screen size.
    */
   private armPageChrome(): void {
-    this.armExitAffordances()
     const handle = this.handle
     if (!handle || handle.isDestroyed()) return
-    if (this.zoomAllowed()) {
-      void handle.evaluate(buildZoomIndicatorScript({ zh: isChineseLocale(this.locale()) }))
-        .catch(() => { /* page navigated on; next load re-injects */ })
-    }
-    if (this.monitorVisible) {
-      void handle.evaluate(buildMonitorPanelScript(this.monitorPayload()))
-        .catch(() => { /* page navigated on; next load re-injects */ })
-      this.startMonitorPoll()
-    }
+    this.dispatchKioskEvent({ type: 'load' })
+    this.armExitAffordances()
+    this.applyInjections(handle)
     void this.applyOverlayScale()
+  }
+
+  // ── generic injection + event channel (see kiosk-inject.ts) ─────────────────
+
+  /** Dispatch one `fengyu:kiosk` DOM event into the live page (bootstrap rides along). */
+  private dispatchKioskEvent(detail: KioskEventDetail): void {
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) return
+    void handle.evaluate(buildKioskEventScript(detail)).catch(() => { /* document gone */ })
+  }
+
+  /** Change the lifecycle state and report it to the page (when one is live). */
+  private setState(next: KioskState): void {
+    if (this.state === next) return
+    this.state = next
+    this.dispatchKioskEvent({ type: 'state', state: next })
+  }
+
+  /**
+   * Run every persistent injection into the CURRENT document, in registry order (the
+   * kiosk_open.inject order, with later kiosk_inject additions appended and replacements
+   * keeping their position). css and script are two INDEPENDENT fire-and-forget evaluates
+   * so a syntactically broken script cannot keep its own css (or another item) from applying.
+   */
+  private applyInjections(handle: KioskWindowHandle): void {
+    for (const injection of this.injections) {
+      this.applyInjectionNow(handle, injection)
+    }
+  }
+
+  /** css and script of one injection, as two independent evaluates. */
+  private applyInjectionNow(handle: KioskWindowHandle, injection: KioskInjection): void {
+    if (injection.css) {
+      void handle.evaluate(buildInjectionCssScript(injection.name, injection.css))
+        .catch(() => { /* document gone/navigating */ })
+    }
+    if (injection.script) {
+      void handle.evaluate(injection.script).catch(() => { /* document gone/navigating */ })
+    }
+  }
+
+  /**
+   * Add or replace one persistent injection (kiosk_inject). Replacing keeps the original
+   * position in the application order. When a real page is currently loaded the injection
+   * is applied immediately; on the error page (or without a window) it is only stored and
+   * applies with the next real load.
+   */
+  addInjection(injection: KioskInjection): 'applied' | 'stored' {
+    const existing = this.injections.findIndex((item) => item.name === injection.name)
+    if (existing >= 0) this.injections[existing] = injection
+    else this.injections.push(injection)
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing || this.showingErrorPage) return 'stored'
+    this.applyInjectionNow(handle, injection)
+    return 'applied'
+  }
+
+  /** Remove one persistent injection (kiosk_remove_inject); false when the name is unknown. */
+  removeInjection(name: string): boolean {
+    const existing = this.injections.findIndex((item) => item.name === name)
+    if (existing < 0) return false
+    this.injections.splice(existing, 1)
+    // Already-applied css/script of a removed injection dies with its document; the style
+    // element can go immediately when a real page is live.
+    const handle = this.handle
+    if (handle && !handle.isDestroyed() && !this.closing && !this.showingErrorPage) {
+      void handle.evaluate(buildInjectionCssScript(name, '')).catch(() => { /* document gone */ })
+    }
+    return true
+  }
+
+  /** Injection names in application order — the `inject` field of kiosk_status. */
+  injectionNames(): string[] {
+    return this.injections.map((item) => item.name)
+  }
+
+  // ── generic ops ─────────────────────────────────────────────────────────────
+
+  /**
+   * kiosk_navigate: load a new URL in the live window AND make it the configured target,
+   * so the retry/reload loops and a later re-open aim at the new page. On the error page a
+   * navigate IS the way out: the error page is dropped first, like a retry toward the new
+   * URL. Returns a human note ('' when there is no live window).
+   */
+  async navigate(url: string): Promise<string> {
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) return ''
+    this.config.url = url
+    // Drive it like a retry toward the new URL: drop the error page first, then navigate.
+    // Hang-guarded so a non-responding server cannot pin the serialized bridge op queue.
+    this.clearRetryTimer()
+    this.stopActionPoll()
+    this.showingErrorPage = false
+    this.retryInFlight = true
+    const outcome = await this.loadTracked(handle, url)
+    this.retryInFlight = false
+    if (outcome.kind === 'ok' && !this.showingErrorPage) {
+      this.armPageChrome()
+      this.noteSuccessfulLoad(true)
+      return `navigated to ${url}`
+    }
+    if (outcome.kind === 'hang') return 'the new page is still loading; failures retry automatically'
+    // A network failure already went through onLoadFailed (error page + retry, aimed at the
+    // new URL); a bare rejection is only recorded.
+    if (!this.showingErrorPage) this.lastError = `navigation failed: ${safeMessage(outcome.error)}`
+    return `navigation failed: ${safeMessage(outcome.error)}`
+  }
+
+  /**
+   * kiosk_eval: run a script in the page's main world (user gesture) and return the
+   * JSON-serialisable result. The script text never appears in the outcome — failures carry
+   * a sanitised, field-level detail only.
+   */
+  async evalScript(script: string, timeoutMs: number): Promise<KioskEvalOutcome> {
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) {
+      return { ok: false, value: null, error: 'no live page' }
+    }
+    let result: unknown
+    try {
+      result = await evalWithTimeout(handle.evaluate(script, true), timeoutMs)
+    } catch (e) {
+      if (isTimeoutMarker(e)) {
+        return { ok: false, value: null, error: `timed out after ${Math.round(timeoutMs / 1000)} s` }
+      }
+      return { ok: false, value: null, error: `the page rejected the script: ${safeMessage(e)}` }
+    }
+    // The bridge serialises every envelope with JSON.stringify, so non-serialisable results
+    // (functions, BigInt, cycles) are refused HERE with a field-level error instead of
+    // blowing up the transport.
+    if (result === undefined) return { ok: true, value: null, error: '' }
+    try {
+      return { ok: true, value: JSON.parse(JSON.stringify(result)), error: '' }
+    } catch {
+      return { ok: false, value: null, error: 'the result is not JSON-serialisable' }
+    }
+  }
+
+  /**
+   * kiosk_set_zoom: apply an explicit factor (clamped 25 %–500 %), persist it per origin
+   * exactly like a keyboard step, and report it through the `fengyu:kiosk` zoom event. A
+   * no-op (with a note) for fixed-layout kiosks; '' when there is no live window.
+   */
+  setZoom(factor: number): string {
+    const handle = this.handle
+    if (!handle || handle.isDestroyed() || this.closing) return ''
+    if (!this.zoomAllowed()) return 'zoom is disabled for this kiosk (allowZoom: false)'
+    this.applyZoomEverywhere(clampZoom(factor))
+    const pct = Math.round(clampZoom(factor) * 100)
+    return `zoom set to ${pct}%`
   }
 
   // ── browser-style zoom ──────────────────────────────────────────────────────
@@ -300,22 +468,23 @@ export class KioskEntry {
   /**
    * A zoom shortcut arrived (keys unthrottled; wheel/pinch coalesced by the gate so a
    * flick does not jump several steps per gesture event). Steps, persists per origin,
-   * applies, and shows the transient indicator.
+   * applies, and reports the new factor through the event channel.
    */
   private onZoomCommand(direction: KioskZoomCommand, source: KioskZoomSource): void {
     if (!this.zoomAllowed()) return
     const handle = this.handle
     if (!handle || handle.isDestroyed() || this.closing) return
     if (source === 'wheel' && !this.zoomWheelGate.tryAcquire()) return
-    this.applyZoomEverywhere(stepZoom(this.currentZoom, direction), { indicate: true })
+    this.applyZoomEverywhere(stepZoom(this.currentZoom, direction))
   }
 
   /**
    * Apply a factor everywhere at once: the page layout zoom, the per-origin persistence
-   * (a reset DELETES the stored origin so defaults apply again), the indicator and the
-   * overlay compensation. `persist: false` only when zoom is being force-disabled.
+   * (a reset DELETES the stored origin so defaults apply again), the `fengyu:kiosk` zoom
+   * event and the overlay compensation. `persist: false` only when zoom is being
+   * force-disabled or applied to a non-persistable document.
    */
-  private applyZoomEverywhere(factor: number, opts: { indicate: boolean; persist?: boolean }): void {
+  private applyZoomEverywhere(factor: number, opts: { persist?: boolean } = {}): void {
     const handle = this.handle
     if (!handle || handle.isDestroyed() || this.closing) return
     this.currentZoom = factor
@@ -328,11 +497,7 @@ export class KioskEntry {
     if (origin && opts.persist !== false) {
       this.store?.saveZoom(this.config.id, origin, factor === 1 ? null : factor)
     }
-    if (opts.indicate) {
-      const pct = zoomPercent(factor)
-      void handle.evaluate(`window.__fengyuKioskZoomHint && window.__fengyuKioskZoomHint(${pct})`)
-        .catch(() => { /* indicator document gone — the next change re-pokes it */ })
-    }
+    this.dispatchKioskEvent({ type: 'zoom', factor })
     void this.applyOverlayScale()
   }
 
@@ -348,14 +513,14 @@ export class KioskEntry {
     }
     const origin = zoomOriginKey(url)
     if (origin === null) {
-      this.applyZoomEverywhere(1, { indicate: false, persist: false })
+      this.applyZoomEverywhere(1, { persist: false })
       return
     }
     const factor = this.store?.loadZoom(this.config.id, origin) ?? 1
-    this.applyZoomEverywhere(factor, { indicate: false, persist: false })
+    this.applyZoomEverywhere(factor, { persist: false })
   }
 
-  /** Keep the exit overlay + zoom indicator (top-right chrome) at a constant screen size. */
+  /** Keep the exit overlay (top-right chrome) at a constant screen size. */
   private async applyOverlayScale(): Promise<void> {
     const handle = this.handle
     if (!handle || handle.isDestroyed()) return
@@ -366,108 +531,35 @@ export class KioskEntry {
     }
   }
 
-  // ── monitoring panel ────────────────────────────────────────────────────────
-
-  /**
-   * Show/hide the floating monitoring panel (Ctrl/Cmd+Alt+M on the kiosk, or the bridge's
-   * kiosk_monitor op). The on/off state persists per kiosk id and survives closes and app
-   * restarts; a `hidden:true` window and the error page defer the DOM until a real page
-   * load arms the chrome.
-   */
-  setMonitorVisible(visible: boolean): void {
-    if (visible === this.monitorVisible) return
-    this.monitorVisible = visible
-    this.store?.saveMonitorVisible(this.config.id, visible)
-    const handle = this.handle
-    if (!handle || handle.isDestroyed() || this.closing) return
-    if (visible && this.state === 'running' && !this.showingErrorPage) {
-      void handle.evaluate(buildMonitorPanelScript(this.monitorPayload()))
-        .catch(() => { /* page navigated on; the next load re-injects while visible */ })
-      this.startMonitorPoll()
-    } else if (!visible) {
-      this.stopMonitorPoll()
-      void handle.evaluate(MONITOR_REMOVE_SCRIPT).catch(() => { /* document gone anyway */ })
-    }
-  }
-
-  private startMonitorPoll(): void {
-    if (this.monitorTimer !== null) return
-    this.monitorTimer = setInterval(() => { void this.monitorTick() }, MONITOR_POLL_MS)
-  }
-
-  private stopMonitorPoll(): void {
-    if (this.monitorTimer !== null) {
-      clearInterval(this.monitorTimer)
-      this.monitorTimer = null
-    }
-  }
-
-  /**
-   * ONE cheap executeJavaScript per second while the panel is visible: the script samples
-   * the page AND re-renders the panel with the sample merged into the main-process state.
-   * A failed tick (renderer unresponsive, navigating) marks the panel stale — the next
-   * successful tick renders the stale marker once, then fresh values clear it.
-   */
-  private async monitorTick(): Promise<void> {
-    if (this.monitorInFlight) return
-    const handle = this.handle
-    if (!handle || handle.isDestroyed() || this.closing || !this.monitorVisible
-      || this.showingErrorPage || this.state !== 'running') {
-      this.stopMonitorPoll()
-      return
-    }
-    this.monitorInFlight = true
-    try {
-      const sample = await handle.evaluate<{ heap: number | null; nodes: number }>(
-        buildMonitorUpdateScript(this.monitorPayload()),
-      )
-      const heapMb = sample && sample.heap != null && Number.isFinite(sample.heap)
-        ? sample.heap / MB
-        : null
-      this.monitorHeapMb = heapMb
-      this.monitorNodes = sample && Number.isFinite(sample.nodes) ? sample.nodes : null
-      this.monitorStale = false
-      // The panel's fresher sample also feeds kiosk_status between guard ticks.
-      this.heapUsedMb = heapMb != null ? Math.max(0, Math.round(heapMb)) : 0
-      this.nodes = this.monitorNodes ?? 0
-    } catch {
-      this.monitorStale = true
-    } finally {
-      this.monitorInFlight = false
-    }
-  }
-
-  /** The localized display payload for the panel (thresholds, times, copy resolved here). */
-  private monitorPayload() {
-    return buildMonitorPayload({
-      state: this.state,
-      url: this.handle?.url() ?? '',
-      heapLimitMb: this.config.limits.heapLimitMb,
-      nodeLimit: this.config.limits.nodeLimit,
-      reloadCount: this.reloadCount,
-      lastReloadReason: this.lastReloadReason,
-      lastReloadAt: this.lastReloadAt,
-      zoomFactor: this.currentZoom,
-      stale: this.monitorStale,
-      zh: isChineseLocale(this.locale()),
-      now: Date.now(),
-      heapUsedMb: this.monitorHeapMb,
-      nodes: this.monitorNodes,
-    })
-  }
-
   /**
    * Apply a new kiosk_open payload to an existing entry, in place. Covers both a running
    * kiosk and one that is 'restarting' with a LIVE window (error page + retry loop): a URL
    * switch navigates the existing window directly instead of spawning a second one.
+   *
+   * `permissions` are baked into the live window's session permission handlers at creation
+   * (createKioskWindow closes over the allowlist) and cannot be swapped in place. A changed
+   * list on a LIVE window is therefore IGNORED: the entry keeps the EFFECTIVE allowlist (so
+   * kiosk_status reports what is really enforced) and the note tells the caller the change
+   * lands on the next kiosk start. A window-less entry (restarting without a window, or
+   * stopped) accepts the new list — the next launch() passes it to the factory.
    */
   async reapply(next: KioskConfig): Promise<string> {
     const previousUrl = this.config.url
     const previousAllowZoom = this.zoomAllowed()
-    this.config = next // replaces the login object wholesale — the old password is dropped
-    this.guard?.updateLimits(next.limits)
     const handle = this.handle
-    if ((this.state === 'running' || this.showingErrorPage) && handle && !handle.isDestroyed()) {
+    const liveWindow = (this.state === 'running' || this.showingErrorPage) && handle != null && !handle.isDestroyed()
+    // permissions deferred to the next start when the window is live and the list changed.
+    let deferredPermissionsNote = ''
+    if (liveWindow && !samePermissions(this.config.permissions, next.permissions)) {
+      next = { ...next, permissions: [...this.config.permissions] }
+      deferredPermissionsNote = 'the requested permissions change takes effect on the next kiosk start'
+    }
+    this.config = next // replaces the login object wholesale — the old password is dropped
+    this.injections = [...next.inject] // declarative: the open payload owns the injection set
+    this.guard?.updateLimits(next.limits)
+    const joinNotes = (note: string): string =>
+      deferredPermissionsNote ? (note ? `${note}; ${deferredPermissionsNote}` : deferredPermissionsNote) : note
+    if (liveWindow && handle) {
       handle.setEscapeHoldEnabled(next.showExit)
       if (previousAllowZoom !== this.zoomAllowed()) {
         handle.setZoomEnabled(this.zoomAllowed())
@@ -480,8 +572,6 @@ export class KioskEntry {
         }
       }
       if (next.url !== previousUrl) {
-        // Drive it like a retry toward the new URL: drop the error page first, then navigate.
-        // Hang-guarded so a non-responding server cannot pin the serialized bridge op queue.
         this.clearRetryTimer()
         this.stopActionPoll()
         this.showingErrorPage = false
@@ -489,20 +579,22 @@ export class KioskEntry {
         const outcome = await this.loadTracked(handle, next.url)
         this.retryInFlight = false
         if (outcome.kind === 'ok' && !this.showingErrorPage) {
-          this.noteSuccessfulLoad(true)
           this.armPageChrome()
-          return `navigated to ${next.url}`
+          this.noteSuccessfulLoad(true)
+          return joinNotes(`navigated to ${next.url}`)
         }
-        if (outcome.kind === 'hang') return 'the new page is still loading; failures retry automatically'
+        if (outcome.kind === 'hang') return joinNotes('the new page is still loading; failures retry automatically')
         // A network failure already went through onLoadFailed (error page + retry).
         if (!this.showingErrorPage) this.lastError = `navigation failed: ${safeMessage(outcome.error)}`
-        return `navigation failed: ${safeMessage(outcome.error)}`
+        return joinNotes(`navigation failed: ${safeMessage(outcome.error)}`)
       }
-      return ''
+      // Same URL: re-arm the chrome so new injections land on the current document too.
+      this.armPageChrome()
+      return joinNotes('')
     }
     if (this.state === 'restarting') {
       // Window is GONE (crash/relaunch backoff): the pending backoff is replaced by an
-      // immediate relaunch with the new config.
+      // immediate relaunch with the new config (which carries the new permissions).
       await this.launch()
       return 'relaunched'
     }
@@ -525,8 +617,10 @@ export class KioskEntry {
       return false
     }
     this.reloadCount += 1
-    this.lastReloadReason = sanitizeReason(reason)
+    const sanitized = sanitizeReason(reason)
+    this.lastReloadReason = sanitized
     this.lastReloadAt = Date.now()
+    this.dispatchKioskEvent({ type: 'reload', reason: sanitized })
     return true
   }
 
@@ -537,14 +631,13 @@ export class KioskEntry {
     this.clearRetryTimer()
     this.disarmHangTimer()
     this.stopActionPoll()
-    this.stopMonitorPoll()
     this.guard?.stop()
     this.guard = null
     this.dropSecrets()
     const handle = this.handle
     this.handle = null
     if (handle) handle.destroy() // fires onClosed → sees `closing` → stays 'stopped'
-    this.state = 'stopped'
+    this.setState('stopped')
   }
 
   /** True when a window exists and is showing the error page / retrying (kiosk_open reporting). */
@@ -567,6 +660,15 @@ export class KioskEntry {
       nodes: this.state === 'stopped' ? 0 : this.nodes,
       // Effective layout zoom of the page content (1 = 100 %); fixed-layout kiosks report 1.
       zoomFactor: this.zoomAllowed() ? this.currentZoom : 1,
+      // Seconds since the kiosk was started (kiosk_open); a stop resets nothing — the
+      // entry is removed from the registry on close and the snapshot reports zeros.
+      uptimeSeconds: Math.max(0, Math.round((Date.now() - this.openedAt) / 1000)),
+      // Epoch ms of the last reload / last guard metrics sample; null = never.
+      lastReloadAt: this.lastReloadAt,
+      sampledAt: this.lastSampledAt,
+      // The entry's EXTRA web-permission allowlist and the persistent injection names.
+      permissions: [...this.config.permissions],
+      inject: this.injectionNames(),
       lastError: this.lastError,
       summary: `kiosk ${this.config.id} is ${this.state}`,
     }, this.config.login?.password)
@@ -583,7 +685,7 @@ export class KioskEntry {
         context: () => ({
           now: Date.now(),
           sessionStartedAt: this.sessionStartedAt,
-          lastReloadAt: this.lastReloadAt,
+          lastReloadAt: this.lastReloadAt ?? 0,
         }),
       },
       this.config.limits,
@@ -627,6 +729,7 @@ export class KioskEntry {
       this.nodes = info && Number.isFinite(info.nodes) ? info.nodes : 0
       const href = info && typeof info.href === 'string' && info.href ? info.href : handle.url()
       this.observeLoginState(href)
+      this.lastSampledAt = Date.now()
       return { heapUsedMb: this.heapUsedMb, nodes: this.nodes }
     } catch {
       return null
@@ -674,7 +777,7 @@ export class KioskEntry {
       this.failureErrorActive = false
     }
     if (this.state !== 'running') {
-      this.state = 'running'
+      this.setState('running')
       this.sessionStartedAt = Date.now()
       this.startGuard()
     }
@@ -686,8 +789,10 @@ export class KioskEntry {
     if (this.showingErrorPage) return
     // Each main-frame load gets one auto-login opportunity.
     this.loginAttemptedForLoad = false
-    this.noteSuccessfulLoad(true)
+    // Chrome first: the `fengyu:kiosk` load event fires (inside armPageChrome's event
+    // dispatch) BEFORE the persistent injections of this load run.
     this.armPageChrome()
+    this.noteSuccessfulLoad(true)
     const url = handle.url()
     this.observeLoginState(url)
     const login = this.config.login
@@ -762,16 +867,11 @@ export class KioskEntry {
     this.retryInFlight = false
     this.showingErrorPage = true
     this.guard?.stop() // paused while the dashboard is down; resumed by the next real load
-    // The error page is the status surface while the dashboard is down: the monitoring
-    // panel is deliberately omitted from it (and its sampling stops). armPageChrome
-    // brings the panel back with the next real load while the preference says visible.
-    this.stopMonitorPoll()
-    this.monitorStale = true
     this.heapUsedMb = 0
     this.nodes = 0
     this.lastError = sanitizeReason(detail)
     this.failureErrorActive = true
-    this.state = 'restarting'
+    this.setState('restarting')
     const delayMs = this.retryDelayMs()
     this.retryBackoff += 1
     void handle.load(buildErrorPageUrl({
@@ -813,8 +913,8 @@ export class KioskEntry {
       // already; this branch only prevents a retry that settles without either event from
       // leaving the entry in limbo (state 'restarting', no error page, no retry scheduled).
       if (outcome.kind === 'ok' && !this.showingErrorPage && !this.closing && this.handle === handle) {
-        this.noteSuccessfulLoad(true)
         this.armPageChrome()
+        this.noteSuccessfulLoad(true)
       }
     })()
   }
@@ -932,10 +1032,6 @@ export class KioskEntry {
     this.clearRetryTimer()
     this.disarmHangTimer()
     this.stopActionPoll()
-    this.stopMonitorPoll()
-    this.monitorStale = true
-    this.monitorHeapMb = null
-    this.monitorNodes = null
     this.currentZoom = 1 // re-applied from the store when the relaunched window navigates
     // A fresh window starts a fresh retry sequence (the window-relaunch backoff takes over).
     this.retryInFlight = false
@@ -1014,14 +1110,44 @@ function stripFragment(url: string): string {
   return hash >= 0 ? url.slice(0, hash) : url
 }
 
+/** Same allowlist contents (order-insensitive) — the reapply permissions comparison. */
+function samePermissions(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  const set = new Set(left)
+  return right.every((item) => set.has(item))
+}
+
 function safeMessage(e: unknown): string {
   const text = e instanceof Error ? e.message : String(e)
   return sanitizeReason(text)
 }
 
 /**
- * Registry of running kiosks, keyed by id — one kiosk at a time per id. Owns the op surface
- * (open/close/status/reload/monitor) and the teardown path (bridge close → app quit).
+ * Race a page evaluation against the op timeout. The loser is the timeout: it resolves with
+ * the {@link isTimeoutMarker} error while the underlying evaluate keeps running (its late
+ * result is ignored — a page that takes 30s to answer cannot pin the bridge queue either).
+ */
+function evalWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<unknown> {
+  return new Promise<unknown>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new TimeoutError()), timeoutMs)
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (error: unknown) => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
+/** Sentinel for "the op timeout won, the page never answered". */
+class TimeoutError extends Error {}
+
+function isTimeoutMarker(e: unknown): boolean {
+  return e instanceof TimeoutError
+}
+
+/**
+ * Registry of running kiosks, keyed by id — one kiosk at a time per id. Owns the generic op
+ * surface (open/close/status/reload/navigate/eval/inject/remove_inject/set_zoom) and the
+ * teardown path (bridge close → app quit).
  */
 export class KioskManager {
   private readonly entries = new Map<string, KioskEntry>()
@@ -1031,7 +1157,7 @@ export class KioskManager {
     /** UI locale for the in-window error page and exit overlay (app.getLocale in production). */
     private readonly locale: () => string = systemLocale,
     /**
-     * Persisted kiosk UI state (per-origin zoom, monitoring visibility; see kiosk-zoom.ts).
+     * Persisted kiosk zoom state (per-origin zoom factors; see kiosk-zoom.ts).
      * null keeps everything session-only — production passes the userData-backed store.
      */
     private readonly store: KioskStateStore | null = null,
@@ -1120,21 +1246,87 @@ export class KioskManager {
   }
 
   /**
-   * kiosk_monitor — show/hide the floating monitoring panel from the bridge (same state the
-   * Ctrl/Cmd+Alt+M shortcut on the kiosk toggles; both persist per kiosk id). Unknown ids
-   * fail like kiosk_reload — the panel belongs to a running kiosk.
+   * kiosk_navigate — load a new http(s) URL in the live window and make it the configured
+   * target (the retry loop aims there afterwards). Unknown/closed kiosks fail like
+   * kiosk_reload; navigating on the error page is the way out of the failure loop.
    */
-  monitor(id: string, visible: boolean): Record<string, unknown> {
+  async navigate(id: string, url: string): Promise<Record<string, unknown>> {
+    const entry = this.entries.get(id)
+    if (!entry || !entry.hasLiveWindow()) {
+      return { success: false, summary: `kiosk ${id} is not running` }
+    }
+    const note = await entry.navigate(url)
+    if (entry.hasLiveWindow()) {
+      return this.withSnapshot(entry, { success: true, summary: `kiosk ${id} ${note}` })
+    }
+    return { success: false, summary: `kiosk ${id} is not running` }
+  }
+
+  /**
+   * kiosk_eval — run a script in the page's main world (privileged: the backend only
+   * forwards it for official plugins) and answer with the JSON-serialisable result. The
+   * script text never reaches the answer or any log.
+   */
+  async evalOp(id: string, script: string, timeoutMs: number): Promise<Record<string, unknown>> {
     const entry = this.entries.get(id)
     if (!entry) {
-      return { success: false, summary: `kiosk ${id} is not open` }
+      return this.stoppedSnapshot({ success: false, value: null, summary: `kiosk ${id} is not open` })
     }
-    entry.setMonitorVisible(visible)
+    const outcome = await entry.evalScript(script, timeoutMs)
+    return this.withSnapshot(entry, {
+      success: outcome.ok,
+      value: outcome.value,
+      summary: outcome.ok
+        ? `kiosk ${id} script evaluated`
+        : `kiosk ${id} script failed: ${outcome.error}`,
+    })
+  }
+
+  /**
+   * kiosk_inject — add or replace one persistent injection. Applied to the current page
+   * immediately when a real page is loaded; otherwise it applies with the next load.
+   */
+  inject(id: string, injection: KioskInjection): Record<string, unknown> {
+    const entry = this.entries.get(id)
+    if (!entry) {
+      return this.stoppedSnapshot({ success: false, summary: `kiosk ${id} is not open` })
+    }
+    const outcome = entry.addInjection(injection)
     return this.withSnapshot(entry, {
       success: true,
-      monitorVisible: visible,
-      summary: `kiosk ${id} monitoring panel ${visible ? 'shown' : 'hidden'}`,
+      summary: outcome === 'applied'
+        ? `kiosk ${id} injection ${injection.name} applied to the current page`
+        : `kiosk ${id} injection ${injection.name} stored; it applies with the next page load`,
     })
+  }
+
+  /** kiosk_remove_inject — remove one persistent injection; unknown names fail explicitly. */
+  removeInject(id: string, name: string): Record<string, unknown> {
+    const entry = this.entries.get(id)
+    if (!entry) {
+      return this.stoppedSnapshot({ success: false, summary: `kiosk ${id} is not open` })
+    }
+    if (!entry.removeInjection(name)) {
+      return this.withSnapshot(entry, { success: false, summary: `kiosk ${id} has no injection named ${name}` })
+    }
+    return this.withSnapshot(entry, { success: true, summary: `kiosk ${id} injection ${name} removed` })
+  }
+
+  /**
+   * kiosk_set_zoom — apply an explicit layout zoom factor (clamped 25 %–500 %), persisted
+   * per origin exactly like a keyboard step. A no-op for fixed-layout (allowZoom: false)
+   * kiosks; unknown/closed kiosks fail like kiosk_reload.
+   */
+  setZoom(id: string, factor: number): Record<string, unknown> {
+    const entry = this.entries.get(id)
+    if (!entry || !entry.hasLiveWindow()) {
+      return { success: false, summary: `kiosk ${id} is not running` }
+    }
+    const note = entry.setZoom(factor)
+    if (note === '') {
+      return { success: false, summary: `kiosk ${id} is not running` }
+    }
+    return this.withSnapshot(entry, { success: true, summary: `kiosk ${id} ${note}` })
   }
 
   /** Shell teardown (bridge close / app quit): destroy every window, stop every timer. */
@@ -1146,8 +1338,8 @@ export class KioskManager {
   /**
    * Overlay an op envelope with the entry's current status snapshot. Every op answer carries
    * the same fields as kiosk_status ({@code state/url/title/loggedIn/reloadCount/…}) so a
-   * caller — the plugin parses one shape for all four ops — never sees a half-filled state
-   * right after open/close/reload. The op's own summary wins.
+   * caller — the plugin parses one shape for all ops — never sees a half-filled state right
+   * after open/close/reload. The op's own summary (and eval's value) wins.
    */
   private withSnapshot(entry: KioskEntry, envelope: Record<string, unknown>): Record<string, unknown> {
     return { ...entry.status(), ...envelope }
@@ -1165,6 +1357,11 @@ export class KioskManager {
       heapUsedMb: 0,
       nodes: 0,
       zoomFactor: 1,
+      uptimeSeconds: 0,
+      lastReloadAt: null,
+      sampledAt: null,
+      permissions: [],
+      inject: [],
       lastError: '',
       ...envelope,
     }

@@ -20,7 +20,7 @@ export const ESCAPE_HOLD_MS = 2_000
 /** Interval of the hold-progress updates pushed into the page hint. */
 const ESCAPE_HOLD_PROGRESS_MS = 100
 
-/** A zoom/monitor command recognised from the keyboard or the wheel/pinch gesture. */
+/** A zoom command recognised from the keyboard or the wheel/pinch gesture. */
 export type KioskZoomCommand = 'in' | 'out' | 'reset'
 /** Where a zoom command came from: an unthrottled keyboard shortcut or a wheel/pinch gesture. */
 export type KioskZoomSource = 'key' | 'wheel'
@@ -38,8 +38,12 @@ export interface KioskWindowHandle {
   reload(): void
   url(): string
   title(): string
-  /** Run a script in the page. Rejects when the frame is navigating or gone. */
-  evaluate<T = unknown>(script: string): Promise<T>
+  /**
+   * Run a script in the page's main world. Rejects when the frame is navigating or gone.
+   * `userGesture: true` marks the execution as a user gesture (kiosk_eval needs it so
+   * pages gate video/audio/fullscreen APIs behind "a user was present").
+   */
+  evaluate<T = unknown>(script: string, userGesture?: boolean): Promise<T>
   /**
    * Fallback memory metric when the page does not expose `performance.memory`: the renderer
    * process working set in MB (kB / 1024), or null when the window or its metric is gone.
@@ -74,8 +78,6 @@ export interface KioskWindowHandle {
   setZoomEnabled(enabled: boolean): void
   /** A zoom command from Ctrl/Cmd + +/-/0 keys, Ctrl+wheel or a trackpad pinch. */
   onZoomCommand(cb: (direction: KioskZoomCommand, source: KioskZoomSource) => void): void
-  /** Ctrl/Cmd + Alt + M was pressed — the monitoring panel toggle shortcut. */
-  onMonitorToggle(cb: () => void): void
   /** Apply the layout zoom factor (1 = 100 %) to the page. */
   applyZoom(factor: number): void
   /** The zoom factor this handle last applied (tracked main-process side). */
@@ -84,7 +86,13 @@ export interface KioskWindowHandle {
   isDestroyed(): boolean
 }
 
-export type KioskWindowFactory = (id: string, hidden: boolean) => KioskWindowHandle
+/**
+ * Creates one kiosk window. `permissions` is the kiosk entry's EXTRA web-permission
+ * allowlist (validated at the kiosk-ipc layer; the only accepted value today is
+ * 'fullscreen') — the session permission handlers grant exactly those permissions and
+ * deny everything else.
+ */
+export type KioskWindowFactory = (id: string, hidden: boolean, permissions: readonly string[]) => KioskWindowHandle
 
 /** Partition segment for one kiosk id: filesystem/cookie-jar safe, bounded. */
 function sanitizeKioskPartition(id: string): string {
@@ -219,7 +227,8 @@ function probe(check: () => boolean): boolean {
  *  - dedicated `persist:fengyu-kiosk-<id>` partition — cookies/localStorage survive shell
  *    restarts (the kiosk "stays signed in") but share NOTHING with the main window (default
  *    session) or the AI browser windows (`persist:fengyu-browser*`);
- *  - ALL web permissions denied except `fullscreen` — dashboards start presentation mode with
+ *  - ALL web permissions denied except the entry's allowlist (`permissions` param — today
+ *    only 'fullscreen', the default): dashboards start presentation mode with
  *    element.requestFullscreen(); unlike the main/AI sessions a kiosk does not even get the
  *    sanitized-clipboard/display-capture allowances (Electron auto-approves without handlers,
  *    electron#12931);
@@ -227,7 +236,7 @@ function probe(check: () => boolean): boolean {
  *    the system browser or spawn unguarded child windows), everything else is denied;
  *  - will-navigate: http(s) only — file:/chrome:/... escapes are blocked.
  */
-export function createKioskWindow(id: string, hidden = false): KioskWindowHandle {
+export function createKioskWindow(id: string, hidden = false, permissions: readonly string[] = ['fullscreen']): KioskWindowHandle {
   const options = buildKioskWindowOptions(id)
   const win = new BrowserWindow(hidden ? options.hidden : options.real)
   if (hidden) {
@@ -241,18 +250,20 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
   }
 
   const wc = win.webContents
-  // Default-DENY every web permission on the kiosk session — including the clipboard-write and
-  // display-capture allowances the main/AI sessions grant: an unattended screen runs third-party
-  // content nobody is watching, so it must not be able to write the clipboard or record the
-  // screen. Electron auto-approves when NO handler is registered (electron#12931), so both the
-  // check and the request handler must explicitly refuse. The ONE exception is 'fullscreen':
-  // customer dashboards start a presentation/demo mode with element.requestFullscreen(), which
-  // rejects while everything is denied. Granting it adds no window control — the real window is
+  // Default-DENY every web permission on the kiosk session except the entry's allowlist —
+  // including the clipboard-write and display-capture allowances the main/AI sessions grant:
+  // an unattended screen runs third-party content nobody is watching, so it must not be able
+  // to write the clipboard or record the screen. Electron auto-approves when NO handler is
+  // registered (electron#12931), so both the check and the request handler must explicitly
+  // refuse. The default allowlist carries exactly one permission, 'fullscreen': customer
+  // dashboards start a presentation/demo mode with element.requestFullscreen(), which rejects
+  // while everything is denied. Granting it adds no window control — the real window is
   // already kiosk + fullscreen + always-on-top, and the guard below re-asserts that posture on
   // every HTML-fullscreen transition, so a page can never gain or drop real window state (the
   // hidden test window has no posture at all and the guard ignores its transitions).
-  wc.session.setPermissionCheckHandler((_contents, permission) => permission === 'fullscreen')
-  wc.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'fullscreen'))
+  const permissionAllowed = (permission: string): boolean => permissions.includes(permission)
+  wc.session.setPermissionCheckHandler((_contents, permission) => permissionAllowed(permission))
+  wc.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permissionAllowed(permission)))
   // Keep page-level (visual) pinch zoom off so a trackpad pinch arrives as a 'zoom-changed'
   // event — i.e. LAYOUT zoom applied via setZoomFactor, like Chrome — and never reflows the
   // page on its own. Visual zoom is disabled by default in Electron; this pins it.
@@ -313,28 +324,21 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
     }
   }
 
-  // ── browser-style zoom + monitoring-panel shortcuts ─────────────────────────
+  // ── browser-style zoom shortcuts ────────────────────────────────────────────
   // Handled in before-input-event so they work without an application menu. Ctrl/Cmd (no
   // Alt, no Shift) + '='/'+'/'NumpadAdd' zooms in, '-'/'NumpadSubtract' zooms out, '0'
-  // resets — key auto-repeat zooms repeatedly, exactly like a browser. Ctrl/Cmd + Alt + M
-  // toggles the monitoring panel (independent of allowZoom; Shift combos stay with the
-  // page — e.g. Cmd+Shift+M is common in web apps, so only one primary monitor shortcut
-  // exists). Handled combos are preventDefault'ed so the page never sees them.
+  // resets — key auto-repeat zooms repeatedly, exactly like a browser. Every other combo
+  // (including Ctrl/Cmd+Alt+M, which belonged to the removed monitoring panel) stays with
+  // the page. Handled combos are preventDefault'ed so the page never sees them.
   let zoomEnabled = false
   let zoomCommandCb: (direction: KioskZoomCommand, source: KioskZoomSource) => void = () => {}
-  let monitorToggleCb: () => void = () => {}
   let appliedZoomFactor = 1
 
-  /** Map a keyboard input to a kiosk shortcut, or null when the page should keep it. */
-  const kioskShortcutOf = (input: { type: string; key: string; code: string; alt: boolean; control: boolean; meta: boolean; shift: boolean }): KioskZoomCommand | 'monitor' | null => {
+  /** Map a keyboard input to a zoom shortcut, or null when the page should keep it. */
+  const kioskShortcutOf = (input: { type: string; key: string; code: string; alt: boolean; control: boolean; meta: boolean; shift: boolean }): KioskZoomCommand | null => {
     if (input.type !== 'keyDown') return null
     const mod = input.control || input.meta
-    if (!mod) return null
-    if (input.alt) {
-      // The monitor toggle keeps working with Shift held or not; Alt alone is the primary.
-      return input.key === 'm' || input.key === 'M' || input.code === 'KeyM' ? 'monitor' : null
-    }
-    if (input.shift) return null
+    if (!mod || input.alt || input.shift) return null
     if (input.key === '+' || input.key === '=' || input.code === 'NumpadAdd' || input.code === 'Equal') return 'in'
     if (input.key === '-' || input.code === 'NumpadSubtract' || input.code === 'Minus') return 'out'
     if (input.key === '0' || input.code === 'Numpad0' || input.code === 'Digit0') return 'reset'
@@ -343,11 +347,6 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
 
   wc.on('before-input-event', (event, input) => {
     const shortcut = kioskShortcutOf(input)
-    if (shortcut === 'monitor') {
-      event.preventDefault()
-      monitorToggleCb()
-      return
-    }
     if (shortcut !== null && zoomEnabled) {
       event.preventDefault()
       zoomCommandCb(shortcut, 'key')
@@ -387,7 +386,7 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
     reload: () => wc.reload(),
     url: () => (win.isDestroyed() ? '' : wc.getURL()),
     title: () => (win.isDestroyed() ? '' : wc.getTitle()),
-    evaluate: async <T>(script: string) => (await wc.executeJavaScript(script)) as T,
+    evaluate: async <T>(script: string, userGesture = false) => (await wc.executeJavaScript(script, userGesture)) as T,
     processHeapUsedMb: async () => {
       if (win.isDestroyed()) return null
       // Electron 43 has no per-webContents memory API: match the renderer OS process in the
@@ -424,9 +423,6 @@ export function createKioskWindow(id: string, hidden = false): KioskWindowHandle
     },
     onZoomCommand: (cb) => {
       zoomCommandCb = cb
-    },
-    onMonitorToggle: (cb) => {
-      monitorToggleCb = cb
     },
     applyZoom: (factor) => {
       if (!Number.isFinite(factor) || factor <= 0) return

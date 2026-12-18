@@ -2,44 +2,59 @@ package fan.summer.fengyu.plugin.kiosk;
 
 import fan.summer.fengyu.ai.tools.BrowserBridgeClient;
 import fan.summer.fengyu.ai.tools.BrowserBridgeUnavailableException;
+import fan.summer.fengyu.plugin.market.PluginManifest;
+import fan.summer.fengyu.plugin.market.PluginPackageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * The plugin kiosk broker: lets an installed plugin's out-of-process Worker drive the desktop
- * shell's kiosk window for its own plugin id, forwarding exactly the fixed
- * {@code kiosk_open|kiosk_close|kiosk_status|kiosk_reload} op family to the Electron browser
- * bridge. The bridge token never leaves the backend.
+ * shell's kiosk window for its own plugin id, forwarding exactly the generic
+ * {@link PluginKioskProtocol#METHODS} op family to the Electron browser bridge. The bridge
+ * token never leaves the backend.
  *
  * <p><b>Hard rules enforced here regardless of transport</b> (see {@link PluginKioskProtocol}):
  *
  * <ul>
  *   <li>The kiosk {@code id} is ALWAYS forced to the calling plugin's id. Any {@code id} in the
  *       params is ignored/overridden — one plugin can never control another plugin's kiosk.</li>
- *   <li>Only the four methods in {@link PluginKioskProtocol#METHODS} are forwarded; anything
- *       else returns a structured error without touching the bridge.</li>
- *   <li>{@code kiosk_open} params pass through, but {@code url} must be an absolute http(s)
- *       URL — the kiosk window is a display surface for web dashboards, not a file/protocol
- *       launcher.</li>
+ *   <li>Only the methods in {@link PluginKioskProtocol#METHODS} are forwarded; anything else
+ *       returns a structured error without touching the bridge.</li>
+ *   <li>{@code kiosk_eval} and {@code kiosk_inject} are PRIVILEGED: they run arbitrary script
+ *       content in the kiosk page, so they are forwarded only when the calling plugin's
+ *       installed record says it is OFFICIAL ({@link PluginManifest#official()} — host-trusted
+ *       installs only, never self-declared by an uploaded/marketplace package). Everyone else
+ *       gets an in-band {@code FORBIDDEN} and nothing reaches the bridge. The same rule covers
+ *       a {@code kiosk_open} whose params carry a non-empty {@code inject} array — those
+ *       scripts run on every page load, i.e. a batched {@code kiosk_inject}.</li>
+ *   <li>{@code kiosk_open}/{@code kiosk_navigate} params pass through, but {@code url} must be
+ *       an absolute http(s) URL — the kiosk window is a display surface for web dashboards,
+ *       not a file/protocol launcher.</li>
  *   <li>When the bridge is unavailable (backend started without the desktop shell), every call
  *       returns a structured {@code DESKTOP_UNAVAILABLE} result instead of throwing — the
  *       plugin surfaces "only available in the desktop app" from the {@code code}.</li>
- *   <li>Secrets never leak: parameter values (notably {@code login.password}) are never logged
- *       (param KEYS only), and any {@code password} key is masked in the forwarded bridge
- *       response before it reaches the worker or this class's log calls.</li>
+ *   <li>Secrets and payloads never leak: parameter values (notably {@code login.password},
+ *       injection css/script and eval scripts) are never logged (param KEYS only), and any
+ *       {@code password} key is masked in the forwarded bridge response before it reaches the
+ *       worker or this class's log calls. The shell never echoes injection/eval script
+ *       content back, and {@code kiosk_status.inject} carries names only.</li>
  * </ul>
  *
  * <p>Every response follows the bridge's envelope convention: {@code success}, {@code summary},
  * plus a broker {@code code} on failures ({@code DESKTOP_UNAVAILABLE}, {@code INVALID_METHOD},
- * {@code INVALID_PARAMS}, {@code BRIDGE_UNAVAILABLE}) — HTTP semantics are the controller's
- * concern; this service always returns a body, never an exception with a stack trace.
+ * {@code INVALID_PARAMS}, {@code FORBIDDEN}, {@code BRIDGE_UNAVAILABLE}) — HTTP semantics are
+ * the controller's concern; this service always returns a body, never an exception with a
+ * stack trace.
  */
 @Service
 public class PluginKioskService {
@@ -54,16 +69,33 @@ public class PluginKioskService {
     /** Masked in place of any {@code password} key, in responses and nowhere else. */
     static final String PASSWORD_MASK = "[redacted]";
 
-    private final BrowserBridgeClient bridge;
+    /** The privileged ops: arbitrary script execution in the kiosk page, official plugins only. */
+    private static final Set<String> PRIVILEGED_METHODS = Set.of("kiosk_eval", "kiosk_inject");
 
-    /** Production constructor: bridge resolved from the Electron-injected env, or null. */
-    public PluginKioskService() {
-        this(BrowserBridgeClient.fromEnvOrNull());
+    private final BrowserBridgeClient bridge;
+    /** true when the named plugin's installed record is an official (host-trusted) package. */
+    private final Predicate<String> officialPlugins;
+
+    /**
+     * Production constructor: bridge resolved from the Electron-injected env (or null),
+     * officialness read from the plugin registry's installed manifests
+     * ({@link PluginManifest#official()}, see {@code PluginPackageService.find}).
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public PluginKioskService(PluginPackageService packages) {
+        this(BrowserBridgeClient.fromEnvOrNull(), packages == null ? id -> false
+                : id -> packages.find(id).map(PluginManifest::official).orElse(false));
+    }
+
+    /** Test constructor without a registry: no plugin counts as official. */
+    PluginKioskService(BrowserBridgeClient bridge) {
+        this(bridge, id -> false);
     }
 
     /** Test/injection constructor. A {@code null} bridge means the desktop shell is absent. */
-    PluginKioskService(BrowserBridgeClient bridge) {
+    PluginKioskService(BrowserBridgeClient bridge, Predicate<String> officialPlugins) {
         this.bridge = bridge;
+        this.officialPlugins = officialPlugins;
     }
 
     /**
@@ -77,6 +109,15 @@ public class PluginKioskService {
                     + sortedMethods());
         }
         Map<String, Object> clean = params == null ? Map.of() : params;
+        // Authorization before availability: a non-official plugin gets FORBIDDEN for the
+        // privileged ops even when no desktop shell is attached — and nothing is forwarded.
+        if (requiresOfficial(method, clean) && !officialPlugins.test(pluginId)) {
+            log.info("Plugin {} kiosk invoke -> {} denied (privileged op, non-official plugin)",
+                    pluginId, method);
+            return failure("FORBIDDEN",
+                    method + " is restricted to official plugins (it runs script content in "
+                            + "the kiosk page)");
+        }
         if (!bridgeAvailable()) {
             // Structured, identifiable degradation — the plugin maps this to
             // "only available in the desktop app" instead of showing a stack trace.
@@ -84,7 +125,7 @@ public class PluginKioskService {
                     "Kiosk windows are only available in the desktop app (the backend was "
                             + "started without the Electron shell)");
         }
-        if ("kiosk_open".equals(method)) {
+        if ("kiosk_open".equals(method) || "kiosk_navigate".equals(method)) {
             String invalidUrl = urlProblem(clean.get("url"));
             if (invalidUrl != null) return failure("INVALID_PARAMS", invalidUrl);
         }
@@ -112,20 +153,35 @@ public class PluginKioskService {
         return bridge != null;
     }
 
+    /**
+     * True when this call runs script content in the kiosk page and is therefore official-only:
+     * the {@code kiosk_eval}/{@code kiosk_inject} ops always, and {@code kiosk_open} WHEN its
+     * params carry a non-empty {@code inject} array — the shell installs those scripts on every
+     * page load, so an {@code kiosk_open.inject} is exactly a batched {@code kiosk_inject} and
+     * must not smuggle the privilege past the method-name gate. A non-official caller gets an
+     * in-band {@code FORBIDDEN} and NOTHING is forwarded.
+     */
+    private boolean requiresOfficial(String method, Map<String, Object> params) {
+        if (PRIVILEGED_METHODS.contains(method)) return true;
+        if (!"kiosk_open".equals(method)) return false;
+        Object inject = params.get("inject");
+        return inject instanceof Collection<?> items && !items.isEmpty();
+    }
+
     /** {@code null} when the url is an acceptable absolute http(s) URL, else the reason. */
     static String urlProblem(Object url) {
         if (!(url instanceof String value) || value.isBlank()) {
-            return "kiosk_open requires a url parameter (absolute http(s) URL)";
+            return "kiosk_open/kiosk_navigate require a url parameter (absolute http(s) URL)";
         }
         URI uri;
         try {
             uri = URI.create(value.trim());
         } catch (IllegalArgumentException malformed) {
-            return "kiosk_open url must be an absolute http(s) URL";
+            return "kiosk_open/kiosk_navigate url must be an absolute http(s) URL";
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
         if (!uri.isAbsolute() || !(scheme.equals("http") || scheme.equals("https"))) {
-            return "kiosk_open url must be an absolute http(s) URL";
+            return "kiosk_open/kiosk_navigate url must be an absolute http(s) URL";
         }
         return null;
     }

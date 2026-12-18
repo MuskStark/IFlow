@@ -24,9 +24,16 @@ public final class PluginKioskProtocol {
     /** The backend's default loopback port (mirrors {@code HeadlessLauncher.DEFAULT_PORT}). */
     public static final int DEFAULT_PORT = 24056;
 
-    /** The only op family the broker ever forwards to the Electron bridge (fixed contract). */
-    public static final Set<String> METHODS =
-            Set.of("kiosk_open", "kiosk_close", "kiosk_status", "kiosk_reload");
+    /**
+     * The generic op family the broker ever forwards to the Electron bridge (fixed contract).
+     * {@code kiosk_eval} and {@code kiosk_inject} are privileged — the broker forwards them
+     * only for official plugins, and a {@code kiosk_open} with a non-empty {@code inject}
+     * array is privileged for the same reason (see {@code PluginKioskService}); everything
+     * else is available to any installed plugin for its own kiosk.
+     */
+    public static final Set<String> METHODS = Set.of(
+            "kiosk_open", "kiosk_close", "kiosk_status", "kiosk_reload",
+            "kiosk_navigate", "kiosk_eval", "kiosk_inject", "kiosk_remove_inject", "kiosk_set_zoom");
 
     private PluginKioskProtocol() {}
 }

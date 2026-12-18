@@ -6,6 +6,7 @@ import fan.summer.webkiosk.contract.WebKioskContract.GetSettingsInput;
 import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadInput;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadOutput;
+import fan.summer.webkiosk.contract.WebKioskContract.RetryInput;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
 import fan.summer.webkiosk.contract.WebKioskContract.StartInput;
 import fan.summer.webkiosk.contract.WebKioskContract.StatusInput;
@@ -37,6 +38,7 @@ public final class WebKioskWorkerMain {
                 .method(PluginMethods.STOP, StopInput.class, StatusOutput.class, handlers::stop)
                 .method(PluginMethods.STATUS, StatusInput.class, StatusOutput.class, handlers::status)
                 .method(PluginMethods.RELOAD, ReloadInput.class, ReloadOutput.class, handlers::reload)
+                .method(PluginMethods.RETRY_ENTER_STEPS, RetryInput.class, StatusOutput.class, handlers::retryEnterSteps)
                 .method(PluginMethods.GET_SETTINGS, GetSettingsInput.class, KioskConfig.class, handlers::getSettings)
                 .method(PluginMethods.SAVE_SETTINGS, SaveSettingsInput.class, KioskConfig.class, handlers::saveSettings);
     }

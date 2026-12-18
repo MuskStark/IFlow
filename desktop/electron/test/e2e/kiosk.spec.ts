@@ -28,14 +28,21 @@ import { join } from 'node:path'
  * set the env, so the gating desktop E2E there still runs only launch.spec.ts.
  *
  * The whole app runs against a THROWAWAY userData dir (`--user-data-dir`), so the kiosk
- * partitions AND the persisted kiosk state (per-origin zoom, monitoring visibility) never
- * touch the developer's real profile — the restart test below depends on that profile
- * surviving between two launches of the same spec run.
+ * partitions AND the persisted kiosk state (per-origin zoom) never touch the developer's
+ * real profile — the restart test below depends on that profile surviving between two
+ * launches of the same spec run.
  *
  * Required env:
  *   FENGYU_E2E_KIOSK=1                     opt-in switch
  *   FENGYU_DEV_BACKEND=http://127.0.0.1:P  external test backend (started by the runner)
  *   FENGYU_BROWSER_BRIDGE_PORT / _TOKEN    pinned bridge address the backend was given too
+ *
+ * TODO(e2e, needs a real run in a developer-chosen time window): cover the GENERIC BASE ops
+ * that unit tests exercise with fakes — kiosk_navigate (incl. on the error page), kiosk_eval
+ * (value round-trip, timeout, official-plugin FORBIDDEN via the backend broker), kiosk_inject
+ * / kiosk_remove_inject (apply on every load incl. guard reloads), kiosk_set_zoom, the
+ * `permissions` allowlist beyond the fullscreen default, and the `fengyu:kiosk` event channel
+ * (bootstrap + replay visible from an injected script).
  */
 
 import { assertKioskTestHidden, KIOSK_TEST_HIDDEN_ENV } from '../../src/kiosk/kiosk-test-guard'
@@ -290,6 +297,13 @@ test.describe('kiosk chain end to end', () => {
 
     const status = await kioskStatus()
     expect(status).toMatchObject({ success: true, state: 'running', title: 'Kiosk Steady Board', loggedIn: 'unknown' })
+    // Generic-base additive status fields (uptime since kiosk_open; the entry's permission
+    // allowlist; the persistent injection names; epoch-ms sample/reload timestamps or null).
+    expect(typeof status.uptimeSeconds).toBe('number')
+    expect(status.permissions).toEqual(['fullscreen'])
+    expect(status.inject).toEqual([])
+    expect(status.lastReloadAt === null || typeof status.lastReloadAt === 'number').toBe(true)
+    expect(status.sampledAt === null || typeof status.sampledAt === 'number').toBe(true)
 
     // The hidden hook really produced an inert window: exactly one kiosk window, invisible
     // and free of any kiosk/fullscreen posture (on macOS those flags would override
@@ -409,7 +423,7 @@ test.describe('kiosk chain end to end', () => {
     const closed = await invoke('kiosk_close', { id: KIOSK_ID })
     expect(closed).toMatchObject({ success: true, closed: false })
 
-    const windows = await app.evaluate(({ BrowserWindow }) =>
+    const windows = await app!.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().filter((w) => w.getTitle() === 'FengYu Kiosk'))
     expect(windows).toHaveLength(0)
   })
@@ -522,7 +536,7 @@ test.describe('kiosk chain end to end', () => {
     // Identical to kiosk_close afterwards: the entry is GONE (close, not crash-stop).
     const closed = await invoke('kiosk_close', { id: KIOSK_ID })
     expect(closed).toMatchObject({ success: true, closed: false, summary: `kiosk ${KIOSK_ID} was not open` })
-    const windows = await app.evaluate(({ BrowserWindow }) =>
+    const windows = await app!.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().filter((w) => w.getTitle() === 'FengYu Kiosk'))
     expect(windows).toHaveLength(0)
   })
@@ -556,23 +570,21 @@ test.describe('kiosk chain end to end', () => {
     expect(closed).toMatchObject({ success: true, closed: false })
   })
 
-  // ── browser-style zoom + floating monitoring panel (REAL hidden windows) ──
+  // ── browser-style zoom (REAL hidden windows; the shell injects NO indicator — plugins
+  //    render their own chrome from the fengyu:kiosk zoom events) ──
 
-  /** The kiosk window's shadow hosts + the panel's page-world state mirror, or null. */
+  /** The kiosk window's shell shadow host (the exit overlay), or null. */
   const kioskChrome = () => app!.evaluate(({ BrowserWindow }, prefix: string) => {
     const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(prefix))
     if (!win) return null
     return win.webContents.executeJavaScript(`({
       exitHost: !!document.getElementById('fengyu-kiosk-exit-host'),
-      zoomHost: !!document.getElementById('fengyu-kiosk-zoom-host'),
-      monitorHost: !!document.getElementById('fengyu-kiosk-monitor-host'),
-      monitor: window.__fengyuKioskMonitorState || null,
     })`)
   }, dash.url('/'))
 
   /** One trusted key press (down+up) with modifiers through the REAL input pipeline. */
-  const sendKey = (keyCode: string, mods: string[]) => app!.evaluate(
-    ({ BrowserWindow }, payload: { prefix: string; keyCode: string; mods: string[] }) => {
+  const sendKey = (keyCode: string, mods: Array<'alt' | 'control' | 'meta' | 'shift'>) => app!.evaluate(
+    ({ BrowserWindow }, payload: { prefix: string; keyCode: string; mods: Array<'alt' | 'control' | 'meta' | 'shift'> }) => {
       const kiosk = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(payload.prefix))
       if (!kiosk) throw new Error('no kiosk window to type into')
       for (const type of ['keyDown', 'keyUp'] as const) {
@@ -592,12 +604,18 @@ test.describe('kiosk chain end to end', () => {
 
     await sendKey('=', [mod])
     await waitFor(async () => (Math.abs(await statusZoom() - 1.1) < 1e-6 ? true : null), 10_000, 'Ctrl/Cmd+= to zoom to 1.1')
-    // The zoom indicator host (closed shadow DOM) is injected alongside the exit overlay.
+    // The exit overlay host (closed shadow DOM) is the only shell chrome on the page —
+    // the old zoom indicator is gone from the shell.
     const chrome = await waitFor(async () => {
       const c = await kioskChrome()
-      return c && c.zoomHost && c.exitHost ? c : null
-    }, 10_000, 'the zoom indicator + exit overlay hosts')
+      return c && c.exitHost ? c : null
+    }, 10_000, 'the exit overlay host')
     expect(chrome!.exitHost).toBe(true)
+    const zoomHostGone = await app!.evaluate(({ BrowserWindow }, prefix: string) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(prefix))
+      return win!.webContents.executeJavaScript('document.getElementById("fengyu-kiosk-zoom-host") === null')
+    }, dash.url('/'))
+    expect(zoomHostGone).toBe(true)
 
     await sendKey('=', [mod])
     await sendKey('=', [mod])
@@ -628,38 +646,22 @@ test.describe('kiosk chain end to end', () => {
     expect(Math.abs(Number((await kioskStatus()).zoomFactor) - 1.21)).toBeLessThan(1e-6)
   })
 
-  test('Ctrl/Cmd+Alt+M and kiosk_monitor both toggle the floating monitoring panel', async () => {
-    const mod = process.platform === 'darwin' ? 'meta' : 'control'
-
-    await sendKey('m', [mod, 'alt'])
-    const shown = await waitFor(async () => {
-      const c = await kioskChrome()
-      return c && c.monitorHost ? c : null
-    }, 10_000, 'Ctrl/Cmd+Alt+M to pin the monitoring panel')
-    // The panel samples at 1 Hz and mirrors its last payload into the page world.
-    const sampled = await waitFor(async () => {
-      const c = await kioskChrome()
-      return c && c.monitor && typeof c.monitor.heapMb === 'number' && c.monitor.stateText === 'Running' ? c.monitor : null
-    }, 10_000, 'the panel to render a fresh sample')
-    expect(sampled!.zoomText).toBe('121%')
-    expect(sampled!.heapLimitMb).toBeGreaterThan(0)
-
-    const viaBridge = await invoke('kiosk_monitor', { id: KIOSK_ID, visible: false })
-    expect(viaBridge).toMatchObject({ success: true, monitorVisible: false })
-    await waitFor(async () => {
-      const c = await kioskChrome()
-      return c && !c.monitorHost ? c : null
-    }, 10_000, 'kiosk_monitor visible:false to remove the panel')
-
-    await invoke('kiosk_monitor', { id: KIOSK_ID, visible: true })
-    await waitFor(async () => {
-      const c = await kioskChrome()
-      return c && c.monitorHost ? c : null
-    }, 10_000, 'kiosk_monitor visible:true to bring the panel back')
-    // Left ON and zoomed to 1.21 on purpose — the restart test below reads both back.
+  test('the removed kiosk_monitor op is gone (no monitoring panel exists in the shell)', async () => {
+    // kiosk_monitor no longer rides the kiosk route: the bridge hands it to the browser
+    // dispatcher, which answers "unknown method" — the monitoring panel was removed from
+    // the shell (a plugin can build its own panel from injected scripts + fengyu:kiosk
+    // events). Ctrl/Cmd+Alt+M now falls through to the page untouched.
+    const gone = await invoke('kiosk_monitor', { id: KIOSK_ID, visible: true })
+    expect(gone.success).toBe(false)
+    const panelGone = await app!.evaluate(({ BrowserWindow }, prefix: string) => {
+      const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(prefix))
+      return win!.webContents.executeJavaScript(
+        'document.getElementById("fengyu-kiosk-monitor-host") === null && typeof window.__fengyuKioskMonitorState === "undefined"')
+    }, dash.url('/'))
+    expect(panelGone).toBe(true)
   })
 
-  test('an app restart keeps the per-origin zoom and the monitoring-panel state', async () => {
+  test('an app restart keeps the per-origin zoom', async () => {
     expect(Math.abs(Number((await kioskStatus()).zoomFactor) - 1.21)).toBeLessThan(1e-6)
 
     const closed = await invoke('kiosk_close', { id: KIOSK_ID })
@@ -686,14 +688,8 @@ test.describe('kiosk chain end to end', () => {
       const s = await kioskStatus()
       return Math.abs(Number(s.zoomFactor) - 1.21) < 1e-6 ? s : null
     }, 15_000, 'the stored zoom factor to re-apply after the restart')
-    // The monitoring preference (ON) survived too.
-    await waitFor(async () => {
-      const c = await kioskChrome()
-      return c && c.monitorHost ? c : null
-    }, 15_000, 'the remembered monitoring panel to come back')
 
     // Clean state for later readers of this spec run.
-    await invoke('kiosk_monitor', { id: KIOSK_ID, visible: false })
     await invoke('kiosk_close', { id: KIOSK_ID })
   })
 

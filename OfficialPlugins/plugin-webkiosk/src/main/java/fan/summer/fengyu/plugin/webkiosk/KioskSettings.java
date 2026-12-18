@@ -5,6 +5,8 @@ import fan.summer.webkiosk.contract.WebKioskContract.LoginConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -22,6 +24,9 @@ import java.util.regex.PatternSyntaxException;
  * @param minReloadIntervalSeconds minimum seconds between two guard reloads
  * @param autoRelaunch             relaunch the window when the shell observes it gone or crashed
  * @param autoLogin                automatic login-form settings
+ * @param enterSteps               auto-enter steps that walk the kiosk back to its dashboard view
+ * @param enterStepsEnabled        run the auto-enter steps on every page load / SPA navigation
+ * @param enterDoneUrlPattern      optional regex: a page whose URL matches it ends the step run
  */
 public record KioskSettings(
         String url,
@@ -31,7 +36,10 @@ public record KioskSettings(
         int checkIntervalSeconds,
         int minReloadIntervalSeconds,
         boolean autoRelaunch,
-        LoginSettings autoLogin) {
+        LoginSettings autoLogin,
+        List<EnterStep> enterSteps,
+        boolean enterStepsEnabled,
+        String enterDoneUrlPattern) {
 
     /**
      * Matches the URL of a typical login page; overridden by the user when a system differs. Each
@@ -45,6 +53,16 @@ public record KioskSettings(
     public static final String ERR_URL = "bk.err.url";
     public static final String ERR_LOGIN_PATTERN = "bk.err.loginPattern";
     public static final String ERR_DESKTOP_UNAVAILABLE = "bk.err.desktopUnavailable";
+    public static final String ERR_ENTER_STEPS = "bk.err.enterSteps";
+    public static final String ERR_ENTER_SELECTOR = "bk.err.enterSelector";
+    public static final String ERR_ENTER_DONE_PATTERN = "bk.err.enterDonePattern";
+
+    /** Structural bounds of the auto-enter step list (mirrored by the panel editor). */
+    public static final int MAX_ENTER_STEPS = 20;
+    public static final int SELECTOR_MAX_LENGTH = 500;
+    public static final int WAIT_MS_DEFAULT = 500;
+    public static final int WAIT_MS_MIN = 0;
+    public static final int WAIT_MS_MAX = 60_000;
 
     /**
      * Automatic login settings. {@code password} is stored in the plugin's private data directory
@@ -84,6 +102,14 @@ public record KioskSettings(
         }
     }
 
+    /**
+     * One auto-enter step: after {@code waitMs} the first VISIBLE element matching {@code selector}
+     * is clicked; a {@code required} step whose selector never appears (within the page script's
+     * 15 s appearance window) aborts the run for that page load. Selectors are used only through
+     * {@code querySelector} inside the injected page script — never logged, never echoed back.
+     */
+    public record EnterStep(String selector, int waitMs, boolean required) {}
+
     public static KioskSettings defaults() {
         return new KioskSettings(
                 "",
@@ -91,7 +117,10 @@ public record KioskSettings(
                 360,
                 15, 60,
                 true,
-                LoginSettings.DISABLED);
+                LoginSettings.DISABLED,
+                List.of(),
+                false,
+                "");
     }
 
     /** Thresholds sent with {@code kiosk_open}; the shell's guard runs with them. */
@@ -101,7 +130,8 @@ public record KioskSettings(
     /** The same settings pointed at another page ({@code start} may pass a URL). */
     public KioskSettings withUrl(String nextUrl) {
         return new KioskSettings(normalizeUrl(nextUrl), heapLimitMb, nodeLimit, maxSessionMinutes,
-                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, autoLogin);
+                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, autoLogin,
+                enterSteps, enterStepsEnabled, enterDoneUrlPattern);
     }
 
     public GuardLimits limits() {
@@ -112,6 +142,9 @@ public record KioskSettings(
      * Merges a (partial) save request over this settings object. A null or blank string field keeps
      * its current value; numeric fields are clamped to their contract range; the stored password is
      * kept unless a new one is supplied, {@code clearPassword} is set, or auto-login is turned off.
+     * A non-null {@code enterSteps} list REPLACES the saved list (null keeps it); a provided step
+     * with a blank selector is dropped, and structural violations (selector length, list size) and
+     * an invalid done-URL pattern are rejected.
      *
      * @throws IllegalArgumentException with a message key ({@code bk.err.*}) when the result is invalid
      */
@@ -148,6 +181,17 @@ public record KioskSettings(
                 blankToEmpty(in.submitSelector(), current.submitSelector()),
                 pattern);
 
+        List<EnterStep> nextSteps = in.enterSteps() != null ? sanitizeSteps(in.enterSteps()) : enterSteps;
+        boolean stepsEnabled = in.enterStepsEnabled() != null ? in.enterStepsEnabled() : enterStepsEnabled;
+        String donePattern = blankToEmpty(in.enterDoneUrlPattern(), enterDoneUrlPattern);
+        if (!donePattern.isBlank()) {
+            try {
+                Pattern.compile(donePattern);
+            } catch (PatternSyntaxException e) {
+                throw new IllegalArgumentException(ERR_ENTER_DONE_PATTERN);
+            }
+        }
+
         return new KioskSettings(
                 nextUrl,
                 clamp(in.heapLimitMb(), heapLimitMb, 128, 8192),
@@ -156,7 +200,36 @@ public record KioskSettings(
                 clamp(in.checkIntervalSeconds(), checkIntervalSeconds, 5, 600),
                 clamp(in.minReloadIntervalSeconds(), minReloadIntervalSeconds, 10, 3600),
                 in.autoRelaunch() != null ? in.autoRelaunch() : autoRelaunch,
-                nextLogin);
+                nextLogin,
+                nextSteps,
+                stepsEnabled,
+                donePattern);
+    }
+
+    /**
+     * Validates a panel-provided step list: at most {@link #MAX_ENTER_STEPS} steps, each with a
+     * non-blank selector of at most {@link #SELECTOR_MAX_LENGTH} characters and a {@code waitMs}
+     * clamped into 0–60000 (null = {@link #WAIT_MS_DEFAULT}). Steps with a blank selector are
+     * dropped so an editor row left empty does not fail the whole save.
+     */
+    static List<EnterStep> sanitizeSteps(List<fan.summer.webkiosk.contract.WebKioskContract.EnterStepInput> raw) {
+        if (raw.size() > MAX_ENTER_STEPS) {
+            throw new IllegalArgumentException(ERR_ENTER_STEPS);
+        }
+        List<EnterStep> steps = new ArrayList<>(raw.size());
+        for (fan.summer.webkiosk.contract.WebKioskContract.EnterStepInput item : raw) {
+            if (item == null) continue;
+            String selector = item.selector() == null ? "" : item.selector().trim();
+            if (selector.isEmpty()) continue;
+            if (selector.length() > SELECTOR_MAX_LENGTH) {
+                throw new IllegalArgumentException(ERR_ENTER_SELECTOR);
+            }
+            int waitMs = item.waitMs() == null ? WAIT_MS_DEFAULT
+                    : Math.max(WAIT_MS_MIN, Math.min(WAIT_MS_MAX, item.waitMs()));
+            boolean required = Boolean.TRUE.equals(item.required());
+            steps.add(new EnterStep(selector, waitMs, required));
+        }
+        return List.copyOf(steps);
     }
 
     /** The contract-facing view: identical, minus the password (replaced by {@code hasPassword}). */
@@ -170,9 +243,15 @@ public record KioskSettings(
                 emptyToNull(login.passwordSelector()),
                 emptyToNull(login.submitSelector()),
                 login.loginPattern().pattern());
+        List<fan.summer.webkiosk.contract.WebKioskContract.EnterStepConfig> steps = new ArrayList<>(enterSteps.size());
+        for (EnterStep step : enterSteps) {
+            steps.add(new fan.summer.webkiosk.contract.WebKioskContract.EnterStepConfig(
+                    step.selector(), step.waitMs(), step.required()));
+        }
         return new KioskConfig(
                 url, heapLimitMb, nodeLimit, maxSessionMinutes,
-                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, loginConfig);
+                checkIntervalSeconds, minReloadIntervalSeconds, autoRelaunch, loginConfig,
+                steps, enterStepsEnabled, emptyToNull(enterDoneUrlPattern));
     }
 
     /**

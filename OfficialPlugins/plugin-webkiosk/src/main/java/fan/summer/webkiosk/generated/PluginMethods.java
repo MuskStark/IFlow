@@ -6,6 +6,7 @@ public final class PluginMethods {
 
   public static final String GET_SETTINGS = "getSettings";
   public static final String RELOAD = "reload";
+  public static final String RETRY_ENTER_STEPS = "retryEnterSteps";
   public static final String SAVE_SETTINGS = "saveSettings";
   public static final String START = "start";
   public static final String STATUS = "status";

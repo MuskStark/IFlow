@@ -13,10 +13,13 @@ import { useFengYuEnvironment } from './env'
 import { createPluginRpc } from './generated/fengyu-rpc'
 import type { GetSettingsOutput, StatusOutput } from './generated/fengyu-rpc'
 import {
+  MAX_ENTER_STEPS,
   buildSavePayload,
+  enterResultView,
   formFromSettings,
   loginStateKey,
   reloadReasonKey,
+  uptimeClock,
   usageLevel,
   usagePercent,
   zoomPercent,
@@ -125,8 +128,79 @@ const lastReloadText = computed(() => {
   return t(reasonKey)
 })
 
+// Epoch ms of the most recent reload (additive shell field); null = never.
+const lastReloadAtText = computed(() => {
+  const at = status.value?.lastReloadAt
+  if (!at) return t('wk.facts.never')
+  return new Date(at).toLocaleString()
+})
+
+const uptimeText = computed(() => uptimeClock(status.value?.uptimeSeconds))
+
+/** true when the attached desktop build refused the plugin's page injections. */
+const injectionDegraded = computed(() => status.value?.injectionSupported === false)
+
 // Effective page zoom on the kiosk display (1 = 100 %), reported additively by the shell.
 const zoomText = computed(() => `${zoomPercent(status.value?.zoomFactor)}%`)
+
+// --- auto-enter steps -----------------------------------------------------------------------
+
+const retryingSteps = ref(false)
+
+const enterResult = computed(() => enterResultView(status.value?.lastEnterResult))
+
+const enterResultTone = computed(() => {
+  const result = status.value?.lastEnterResult
+  if (result === 'done') return 'success'
+  if (result === 'running') return 'info'
+  if (result?.startsWith('failed')) return 'error'
+  return undefined
+})
+
+const enterReasonText = computed(() => {
+  const reason = status.value?.lastEnterReason
+  return reason ? reason : ''
+})
+
+const steps = computed(() => form.value?.enterSteps ?? [])
+
+function addStep(): void {
+  if (!form.value || steps.value.length >= MAX_ENTER_STEPS) return
+  form.value.enterSteps = [
+    ...steps.value,
+    { selector: '', waitMs: 500, required: false },
+  ]
+}
+
+function removeStep(index: number): void {
+  if (!form.value) return
+  form.value.enterSteps = steps.value.filter((_, i) => i !== index)
+}
+
+function moveStep(index: number, delta: number): void {
+  if (!form.value) return
+  const target = index + delta
+  if (target < 0 || target >= steps.value.length) return
+  const next = [...steps.value]
+  const [moved] = next.splice(index, 1)
+  next.splice(target, 0, moved)
+  form.value.enterSteps = next
+}
+
+async function retrySteps(): Promise<void> {
+  if (!rpc || retryingSteps.value) return
+  retryingSteps.value = true
+  actionError.value = null
+  try {
+    await rpc.retryEnterSteps({})
+    void notify(t('wk.enter.retried'), { tone: 'success' })
+    await refresh()
+  } catch (err) {
+    actionError.value = errorMessage(err)
+  } finally {
+    retryingSteps.value = false
+  }
+}
 
 /** The fixed shortcut list shown under the status card (same keys as the kiosk window). */
 const shortcuts = computed(() => [
@@ -307,6 +381,15 @@ onBeforeUnmount(() => {
         class="wk-alert"
       >{{ t('wk.platform.warning') }}</v-alert>
 
+      <v-alert
+        v-if="injectionDegraded"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="wk-alert"
+        data-block="degraded-notice"
+      >{{ t('wk.enter.degraded') }}</v-alert>
+
       <v-card variant="outlined" rounded="lg" class="wk-card">
         <v-card-text>
           <h2 class="fy-section-title">{{ t('wk.status.cardTitle') }}</h2>
@@ -383,6 +466,14 @@ onBeforeUnmount(() => {
               <div class="wk-fact">
                 <span class="wk-row-label">{{ t('wk.facts.lastReload') }}</span>
                 <span class="wk-fact-value">{{ lastReloadText }}</span>
+              </div>
+              <div class="wk-fact">
+                <span class="wk-row-label">{{ t('wk.facts.lastReloadAt') }}</span>
+                <span class="wk-fact-value">{{ lastReloadAtText }}</span>
+              </div>
+              <div class="wk-fact">
+                <span class="wk-row-label">{{ t('wk.facts.uptime') }}</span>
+                <span class="wk-fact-value">{{ uptimeText }}</span>
               </div>
               <div class="wk-fact" data-fact="zoom">
                 <span class="wk-row-label">{{ t('wk.facts.zoom') }}</span>
@@ -568,6 +659,123 @@ onBeforeUnmount(() => {
         </v-card-text>
       </v-card>
 
+      <v-card variant="outlined" rounded="lg" class="wk-card" data-block="enter-steps">
+        <v-card-text>
+          <h2 class="fy-section-title">{{ t('wk.enter.cardTitle') }}</h2>
+          <p class="wk-caption">{{ t('wk.enter.description') }}</p>
+
+          <template v-if="form">
+            <v-switch
+              v-model="form.enterStepsEnabled"
+              :label="t('wk.enter.enable')"
+              density="compact"
+              color="primary"
+              class="wk-enter-switch"
+            />
+
+            <div class="wk-result-row" data-block="enter-result">
+              <span class="wk-row-label">{{ t('wk.enter.result') }}</span>
+              <v-chip :color="enterResultTone" size="small" variant="tonal">
+                {{ t(enterResult.key, ...(enterResult.arg !== undefined ? [enterResult.arg] : [])) }}
+              </v-chip>
+              <span v-if="enterReasonText" class="wk-caption wk-enter-reason">{{ enterReasonText }}</span>
+            </div>
+
+            <h3 class="wk-sub-title">{{ t('wk.enter.stepsTitle') }}</h3>
+            <p class="wk-caption">{{ t('wk.enter.selectorHint') }} {{ t('wk.enter.maxSteps', `${MAX_ENTER_STEPS}`) }}</p>
+
+            <div
+              v-for="(step, index) in steps"
+              :key="index"
+              class="wk-step-row"
+              :data-step="index"
+            >
+              <span class="wk-step-index">{{ index + 1 }}</span>
+              <v-text-field
+                v-model="step.selector"
+                :label="t('wk.enter.stepSelector')"
+                density="compact"
+                hide-details
+                class="wk-step-selector"
+              />
+              <v-text-field
+                v-model.number="step.waitMs"
+                type="number"
+                :label="t('wk.enter.stepWait')"
+                density="compact"
+                hide-details
+                class="wk-step-wait"
+              />
+              <v-checkbox
+                v-model="step.required"
+                :label="t('wk.enter.stepRequired')"
+                density="compact"
+                hide-details
+                class="wk-step-required"
+              />
+              <div class="wk-step-actions">
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  :disabled="index === 0"
+                  :aria-label="t('wk.enter.moveUp')"
+                  @click="moveStep(index, -1)"
+                >↑</v-btn>
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  :disabled="index === steps.length - 1"
+                  :aria-label="t('wk.enter.moveDown')"
+                  @click="moveStep(index, 1)"
+                >↓</v-btn>
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  color="error"
+                  :aria-label="t('wk.enter.remove')"
+                  @click="removeStep(index)"
+                >✕</v-btn>
+              </div>
+            </div>
+
+            <div class="fy-actions wk-actions">
+              <v-btn
+                variant="outlined"
+                size="small"
+                :disabled="steps.length >= MAX_ENTER_STEPS"
+                data-action="add-step"
+                @click="addStep"
+              >{{ t('wk.enter.addStep') }}</v-btn>
+            </div>
+
+            <v-text-field
+              v-model="form.enterDoneUrlPattern"
+              :label="t('wk.enter.donePattern')"
+              :hint="t('wk.enter.donePatternHint')"
+              persistent-hint
+              class="wk-enter-done"
+            />
+
+            <v-alert
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="wk-alert wk-running-hint"
+            >{{ t('wk.enter.liveHint') }}</v-alert>
+          </template>
+
+          <div class="fy-actions wk-actions">
+            <v-btn
+              variant="outlined"
+              :loading="retryingSteps"
+              :disabled="!running"
+              data-action="retry-steps"
+              @click="retrySteps"
+            >{{ t('wk.enter.retry') }}</v-btn>
+          </div>
+        </v-card-text>
+      </v-card>
+
       <v-card variant="outlined" rounded="lg" class="wk-card">
         <v-card-text>
           <h2 class="fy-section-title">{{ t('wk.shortcuts.cardTitle') }}</h2>
@@ -740,4 +948,53 @@ onBeforeUnmount(() => {
 .wk-advanced { margin-top: 8px; }
 
 .wk-running-hint { margin-top: 12px; }
+
+.wk-enter-switch { margin-top: 4px; }
+
+.wk-result-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  min-width: 0;
+}
+
+.wk-enter-reason {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wk-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.wk-step-index {
+  flex: 0 0 auto;
+  width: 20px;
+  text-align: right;
+  color: rgb(var(--v-theme-secondary));
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.wk-step-selector { flex: 1 1 auto; min-width: 0; }
+
+.wk-step-wait { flex: 0 0 110px; }
+
+.wk-step-required { flex: 0 0 auto; }
+
+.wk-step-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.wk-enter-done { margin-top: 10px; }
 </style>

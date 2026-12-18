@@ -1,5 +1,6 @@
 package fan.summer.fengyu.plugin.webkiosk;
 
+import fan.summer.webkiosk.contract.WebKioskContract.EnterStepInput;
 import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadInput;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
@@ -21,10 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Handler-level tests of the thin proxy against a fake {@link KioskBroker}: start/stop/reload/
- * status flows, settings merge, the localized desktop-unavailable error in both locales, and the
- * guarantee that the login password leaves the worker only inside {@code kiosk_open}'s
- * {@code login} object and never returns in a response, log or exception message. No browser is
- * ever launched — the fake broker is a plain in-memory list of recorded calls.
+ * status flows, settings merge, the plugin UI injection lifecycle (registered with kiosk_open,
+ * replaced on a settings change while live, degraded notice on a too-old desktop build), the
+ * auto-enter report surfaced through status, and the guarantee that the login password leaves the
+ * worker only inside {@code kiosk_open}'s {@code login} object and never returns in a response,
+ * log or exception message. No browser is ever launched — the fake broker is a plain in-memory
+ * list of recorded calls.
  */
 class WebKioskHandlersTest {
 
@@ -43,22 +46,31 @@ class WebKioskHandlersTest {
     }
 
     private static SaveSettingsInput save(String url) {
-        return new SaveSettingsInput(url, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        return new SaveSettingsInput(url, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null);
     }
 
     private static SaveSettingsInput saveWithLogin(String url, Boolean enabled, String user, String password) {
         return new SaveSettingsInput(url, null, null, null, null, null, null, enabled, user, password,
-                false, null, null, null, null);
+                false, null, null, null, null, null, null, null);
+    }
+
+    private static SaveSettingsInput saveWithSteps(String url, Boolean enabled) {
+        return new SaveSettingsInput(url, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null,
+                List.of(new EnterStepInput("#nav", null, true), new EnterStepInput("button.present", 800, null)),
+                enabled, "present|bigscreen");
     }
 
     @Test
     void startForwardsAnOpenWithSavedSettingsAndReportsTheShellState() throws IOException {
         WebKioskRpcHandlers handlers = handlers();
         handlers.saveSettings(new SaveSettingsInput("https://dash.example.com/screen", 2048, 500_000, 120,
-                20, 90, true, true, "alice", "pw1", false, "#user", "#pass", "#go", null), null);
+                20, 90, true, true, "alice", "pw1", false, "#user", "#pass", "#go", null,
+                List.of(new EnterStepInput("#nav", null, null)), true, "present"), null);
 
         broker.next = new KioskRuntime(true, "running", "https://dash.example.com/screen", "Dash",
-                "yes", 0, null, 120, 50_000, 1.25, null);
+                "yes", 0, null, 120, 50_000, 1.25, null, 42, 1_700_000_000_000L);
         var status = handlers.start(new StartInput(null), null);
 
         assertEquals(1, broker.opens.size(), "exactly one kiosk_open expected");
@@ -82,6 +94,158 @@ class WebKioskHandlersTest {
         assertEquals("yes", status.loggedIn());
         assertEquals(1.25, status.zoomFactor(), 1e-9, "the additive shell zoom field reaches the panel");
         assertEquals(2048, status.config().heapLimitMb());
+        assertEquals(42, status.uptimeSeconds(), "the additive uptime field reaches the panel");
+        assertEquals(1_700_000_000_000L, status.lastReloadAt(), "the additive reload timestamp reaches the panel");
+    }
+
+    @Test
+    void openAlwaysCarriesThePluginUiInjection() throws IOException {
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(saveWithSteps("https://a.example/", true), null);
+        broker.next = KioskRuntime.stopped();
+        handlers.start(new StartInput(null), null);
+
+        OpenRequest.Injection injection = broker.opens.get(0).uiInjection();
+        assertEquals(KioskUiAssets.INJECTION_NAME, injection.name());
+        assertTrue(injection.script().contains("var CFG = {"), "the config literal must be baked in");
+        assertTrue(injection.script().contains("\"selector\":\"#nav\""), "the saved steps ride in the config");
+        assertTrue(injection.script().contains("\"doneUrlPattern\":\"present|bigscreen\""), injection.script());
+        assertFalse(injection.css().isBlank());
+        assertTrue(KioskUiAssets.withinInjectionCap(injection.css(), injection.script()),
+                "the assembled injection must fit the shell's per-item cap");
+    }
+
+    @Test
+    void aSettingsChangeWhileRunningReplacesTheInjection() throws IOException {
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(save("https://a.example/"), null);
+        broker.next = KioskRuntime.stopped();
+        handlers.start(new StartInput(null), null);
+
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "yes", 3, "heap",
+                10, 10, 1.1, null, 0, null);
+        broker.evalValue = new com.google.gson.JsonPrimitive("ok");
+        handlers.saveSettings(saveWithSteps(null, true), null);
+
+        assertEquals(1, broker.injects.size(), "a live kiosk must receive the replaced injection");
+        assertEquals(KioskUiAssets.INJECTION_NAME, broker.injects.get(0).name());
+        String script = broker.injects.get(0).script();
+        assertTrue(script.contains("\"selector\":\"#nav\""), script);
+        assertTrue(script.contains("\"reloadCount\":3"), "runtime seeds are baked from the live snapshot");
+        assertTrue(script.contains("\"zoomFactor\":1.1"), script);
+    }
+
+    @Test
+    void aSettingsChangeWhileStoppedDoesNotInject() throws IOException {
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(save("https://a.example/"), null);
+        handlers.saveSettings(saveWithSteps(null, true), null);
+        assertEquals(0, broker.injects.size(), "nothing is injected while no kiosk runs");
+    }
+
+    @Test
+    void aTooOldDesktopBuildDegradesWithTheNoticeFlagInsteadOfFailing() throws IOException {
+        fan.summer.fengyu.sdk.WorkerLocale.set("en");
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(saveWithSteps("https://a.example/", true), null);
+        broker.next = KioskRuntime.stopped();
+        handlers.start(new StartInput(null), null);
+
+        broker.injectFailure = KioskBrokerException.unsupported("kiosk broker rejected kiosk_inject: FORBIDDEN");
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 0, null,
+                0, 0, 1.0, null, 0, null);
+        var status = handlers.saveSettings(saveWithSteps(null, true), null);
+        assertEquals(1, broker.injects.size());
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 0, null,
+                0, 0, 1.0, null, 0, null);
+        var reported = handlers.status(null, null);
+
+        assertTrue(status.enterStepsEnabled(), "the settings themselves saved fine");
+        assertFalse(reported.injectionSupported(), "the refusal must surface as the degraded flag");
+        assertTrue(reported.running(), "the kiosk still runs — only the page UI features are missing");
+    }
+
+    @Test
+    void statusSurfacesThePageAutoEnterReport() throws IOException {
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(saveWithSteps("https://a.example/", true), null);
+        broker.next = KioskRuntime.stopped();
+        handlers.start(new StartInput(null), null);
+
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 0, null,
+                0, 0, 1.0, null, 0, null);
+        broker.evalValue = com.google.gson.JsonParser.parseString(
+                "{\"state\":\"failed\",\"step\":1,\"reason\":\"element not found within 15 s\"}");
+        var status = handlers.status(null, null);
+
+        assertEquals("failed:1", status.lastEnterResult());
+        assertEquals("element not found within 15 s", status.lastEnterReason());
+
+        broker.evalValue = com.google.gson.JsonParser.parseString(
+                "{\"state\":\"done\",\"step\":-1,\"reason\":\"\"}");
+        assertEquals("done", handlers.status(null, null).lastEnterResult());
+
+        // A stopped kiosk has no page: the report resets.
+        broker.next = KioskRuntime.stopped();
+        var stopped = handlers.status(null, null);
+        assertEquals("not-run", stopped.lastEnterResult());
+        assertEquals("", stopped.lastEnterReason());
+    }
+
+    @Test
+    void aMalformedPageReportKeepsTheCachedValue() throws IOException {
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(save("https://a.example/"), null);
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 0, null,
+                0, 0, 1.0, null, 0, null);
+        broker.evalValue = new com.google.gson.JsonPrimitive("page-text-content");
+        var first = handlers.status(null, null);
+        assertEquals("not-run", first.lastEnterResult(), "a scalar page answer is not a report");
+
+        broker.evalValue = com.google.gson.JsonParser.parseString(
+                "{\"state\":\"done\",\"step\":-1,\"reason\":\"\"}");
+        handlers.status(null, null);
+        broker.evalValue = new com.google.gson.JsonPrimitive("{\"state\":\"space-invaders\"}");
+        var cached = handlers.status(null, null);
+        assertEquals("done", cached.lastEnterResult(), "an unknown state keeps the cached report");
+    }
+
+    @Test
+    void retryEnterStepsTriggersThePageScriptThroughEval() throws IOException {
+        fan.summer.fengyu.sdk.WorkerLocale.set("en");
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(save("https://a.example/"), null);
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 0, null,
+                0, 0, 1.0, null, 0, null);
+        broker.evalValue = new com.google.gson.JsonPrimitive("ok");
+
+        var status = handlers.retryEnterSteps(null, null);
+
+        assertTrue(status.success());
+        assertEquals("Auto-enter steps re-triggered on the kiosk page", status.summary());
+        // Eval 1: the retry trigger. Eval 2: the status refresh reading the page report.
+        assertEquals(2, broker.evals.size());
+        assertEquals(KioskUiAssets.RETRY_ENTER_SCRIPT, broker.evals.get(0).script());
+        assertEquals(KioskUiAssets.READ_ENTER_RESULT_SCRIPT, broker.evals.get(1).script());
+        assertTrue(broker.evals.get(0).script().contains("__fengyuKioskUiRetryEnter"),
+                "the retry must ride through the page script's global, never page contents");
+
+        broker.evalValue = null; // the script is not installed (old build / page without steps)
+        var failed = handlers.retryEnterSteps(null, null);
+        assertEquals("Could not re-trigger the auto-enter steps; the kiosk page is not reachable", failed.summary());
+    }
+
+    @Test
+    void retryEnterStepsWithoutTheDesktopAppIsALocalizedError() throws IOException {
+        fan.summer.fengyu.sdk.WorkerLocale.set("en");
+        WebKioskRpcHandlers handlers = handlers();
+        handlers.saveSettings(save("https://a.example/"), null);
+        broker.unavailable = true;
+
+        var failure = assertThrows(fan.summer.fengyu.sdk.RpcException.class,
+                () -> handlers.retryEnterSteps(null, null));
+        assertEquals(fan.summer.fengyu.sdk.RpcError.Code.INVALID_ARGUMENT, failure.semanticCode());
+        assertEquals("The web kiosk is available only in the iFlow desktop app", failure.getMessage());
     }
 
     @Test
@@ -102,18 +266,18 @@ class WebKioskHandlersTest {
         broker.next = KioskRuntime.stopped();
         handlers.start(new StartInput(null), null);
 
-        broker.next = new KioskRuntime(true, "stopped", null, null, "unknown", 3, "manual", 0, 0, 1.0, null);
+        broker.next = new KioskRuntime(true, "stopped", null, null, "unknown", 3, "manual", 0, 0, 1.0, null, 0, null);
         assertTrue(handlers.stop(null, null).success());
         assertEquals(1, broker.closes.size());
         assertEquals(KioskManager.KIOSK_ID, broker.closes.get(0));
 
-        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 4, "manual", 10, 10, 1.1, null);
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "unknown", 4, "manual", 10, 10, 1.1, null, 0, null);
         var reload = handlers.reload(new ReloadInput("  "), null);
         assertTrue(reload.success());
         assertEquals("manual", broker.reloads.get(0).reason());
         assertEquals(4, reload.reloadCount());
 
-        broker.next = new KioskRuntime(true, "restarting", "https://a.example/", "A", "no", 5, "crash", 10, 10, 1.0, "window gone");
+        broker.next = new KioskRuntime(true, "restarting", "https://a.example/", "A", "no", 5, "crash", 10, 10, 1.0, "window gone", 0, null);
         var status = handlers.status(null, null);
         assertEquals("restarting", status.state());
         assertFalse(status.running());
@@ -128,7 +292,7 @@ class WebKioskHandlersTest {
         WebKioskRpcHandlers handlers = handlers();
         handlers.saveSettings(save("https://a.example/"), null);
 
-        broker.next = new KioskRuntime(true, "running", null, null, "unknown", 0, null, 0, 0, 1.0, null);
+        broker.next = new KioskRuntime(true, "running", null, null, "unknown", 0, null, 0, 0, 1.0, null, 0, null);
         var status = handlers.status(null, null);
 
         assertEquals("https://a.example/", status.config().url(), "config comes from the saved settings");
@@ -192,7 +356,7 @@ class WebKioskHandlersTest {
         WebKioskRpcHandlers handlers = handlers();
         handlers.saveSettings(saveWithLogin("https://a.example/", true, "alice", "top-secret"), null);
 
-        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "yes", 1, "manual", 1, 1, 1.0, null);
+        broker.next = new KioskRuntime(true, "running", "https://a.example/", "A", "yes", 1, "manual", 1, 1, 1.0, null, 0, null);
         var started = handlers.start(new StartInput(null), null);
         var status = handlers.status(null, null);
         var settings = handlers.getSettings(null, null);
@@ -201,10 +365,15 @@ class WebKioskHandlersTest {
         for (Object response : new Object[] { started, status, settings }) {
             assertFalse(String.valueOf(response).contains("top-secret"), "password leaked in " + response);
         }
-        // The only payload that carries the password is the kiosk_open login object.
+        // The only payloads that carry the password are the kiosk_open login object and —
+        // never the responses above. The injection script/css never contain it either.
         for (OpenRequest open : broker.opens) {
             if (open.login() != null) {
                 assertEquals("top-secret", open.login().password());
+            }
+            if (open.uiInjection() != null) {
+                assertFalse(open.uiInjection().script().contains("top-secret"));
+                assertFalse(open.uiInjection().css().contains("top-secret"));
             }
         }
     }
@@ -225,13 +394,21 @@ class WebKioskHandlersTest {
     private static final class FakeBroker implements KioskBroker {
         KioskRuntime next = KioskRuntime.stopped();
         KioskBrokerException failure;
+        KioskBrokerException injectFailure;
         boolean unavailable;
+        com.google.gson.JsonElement evalValue;
         final List<OpenRequest> opens = new ArrayList<>();
         final List<String> closes = new ArrayList<>();
         final List<String> statuses = new ArrayList<>();
         final List<Reload> reloads = new ArrayList<>();
+        final List<InjectCall> injects = new ArrayList<>();
+        final List<EvalCall> evals = new ArrayList<>();
 
         record Reload(String id, String reason) {}
+
+        record InjectCall(String id, String name, String css, String script) {}
+
+        record EvalCall(String id, String script, int timeoutMs) {}
 
         private KioskRuntime answer() throws KioskBrokerException {
             if (unavailable) {
@@ -264,6 +441,45 @@ class WebKioskHandlersTest {
         @Override
         public KioskRuntime reload(String id, String reason) throws KioskBrokerException {
             reloads.add(new Reload(id, reason));
+            return answer();
+        }
+
+        @Override
+        public KioskRuntime navigate(String id, String url) throws KioskBrokerException {
+            return answer();
+        }
+
+        @Override
+        public KioskEvalResult eval(String id, String script, int timeoutMs) throws KioskBrokerException {
+            evals.add(new EvalCall(id, script, timeoutMs));
+            if (unavailable) {
+                throw new KioskBrokerException("no desktop shell attached to the backend", true);
+            }
+            if (injectFailure != null) {
+                throw injectFailure;
+            }
+            return new KioskEvalResult(true, evalValue, "");
+        }
+
+        @Override
+        public KioskRuntime inject(String id, String name, String css, String script) throws KioskBrokerException {
+            injects.add(new InjectCall(id, name, css, script));
+            if (unavailable) {
+                throw new KioskBrokerException("no desktop shell attached to the backend", true);
+            }
+            if (injectFailure != null) {
+                throw injectFailure;
+            }
+            return next;
+        }
+
+        @Override
+        public KioskRuntime removeInject(String id, String name) throws KioskBrokerException {
+            return answer();
+        }
+
+        @Override
+        public KioskRuntime setZoom(String id, double factor) throws KioskBrokerException {
             return answer();
         }
     }

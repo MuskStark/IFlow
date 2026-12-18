@@ -8,6 +8,9 @@ export type GetSettingsOutput = {
   autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }
   autoRelaunch: boolean
   checkIntervalSeconds: number
+  enterDoneUrlPattern?: string | null
+  enterSteps?: { required: boolean; selector: string; waitMs: number }[]
+  enterStepsEnabled: boolean
   heapLimitMb: number
   maxSessionMinutes: number
   minReloadIntervalSeconds: number
@@ -25,11 +28,38 @@ export type ReloadOutput = {
   summary: string
 }
 
+export type RetryEnterStepsInput = {}
+
+export type RetryEnterStepsOutput = {
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; enterDoneUrlPattern?: string | null; enterSteps?: { required: boolean; selector: string; waitMs: number }[]; enterStepsEnabled: boolean; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
+  heapUsedMb: number
+  injectionSupported: boolean
+  lastEnterReason?: string | null
+  lastEnterResult?: string | null
+  lastError?: string | null
+  lastReloadAt?: number | null
+  lastReloadReason?: string | null
+  loggedIn?: string
+  nodes: number
+  reloadCount: number
+  running: boolean
+  state?: string
+  success: boolean
+  summary: string
+  title?: string | null
+  uptimeSeconds: number
+  url?: string | null
+  zoomFactor: number
+}
+
 export type SaveSettingsInput = {
   autoLoginEnabled?: boolean
   autoRelaunch?: boolean
   checkIntervalSeconds?: number
   clearPassword?: boolean
+  enterDoneUrlPattern?: string
+  enterSteps?: { required?: boolean; selector?: string; waitMs?: number }[]
+  enterStepsEnabled?: boolean
   heapLimitMb?: number
   loginPassword?: string
   loginUrlPattern?: string
@@ -47,6 +77,9 @@ export type SaveSettingsOutput = {
   autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }
   autoRelaunch: boolean
   checkIntervalSeconds: number
+  enterDoneUrlPattern?: string | null
+  enterSteps?: { required: boolean; selector: string; waitMs: number }[]
+  enterStepsEnabled: boolean
   heapLimitMb: number
   maxSessionMinutes: number
   minReloadIntervalSeconds: number
@@ -59,9 +92,13 @@ export type StartInput = {
 }
 
 export type StartOutput = {
-  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; enterDoneUrlPattern?: string | null; enterSteps?: { required: boolean; selector: string; waitMs: number }[]; enterStepsEnabled: boolean; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
   heapUsedMb: number
+  injectionSupported: boolean
+  lastEnterReason?: string | null
+  lastEnterResult?: string | null
   lastError?: string | null
+  lastReloadAt?: number | null
   lastReloadReason?: string | null
   loggedIn?: string
   nodes: number
@@ -71,6 +108,7 @@ export type StartOutput = {
   success: boolean
   summary: string
   title?: string | null
+  uptimeSeconds: number
   url?: string | null
   zoomFactor: number
 }
@@ -78,9 +116,13 @@ export type StartOutput = {
 export type StatusInput = {}
 
 export type StatusOutput = {
-  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; enterDoneUrlPattern?: string | null; enterSteps?: { required: boolean; selector: string; waitMs: number }[]; enterStepsEnabled: boolean; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
   heapUsedMb: number
+  injectionSupported: boolean
+  lastEnterReason?: string | null
+  lastEnterResult?: string | null
   lastError?: string | null
+  lastReloadAt?: number | null
   lastReloadReason?: string | null
   loggedIn?: string
   nodes: number
@@ -90,6 +132,7 @@ export type StatusOutput = {
   success: boolean
   summary: string
   title?: string | null
+  uptimeSeconds: number
   url?: string | null
   zoomFactor: number
 }
@@ -97,9 +140,13 @@ export type StatusOutput = {
 export type StopInput = {}
 
 export type StopOutput = {
-  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
+  config?: { autoLogin?: { enabled: boolean; hasPassword: boolean; loginUrlPattern: string; passwordSelector?: string | null; submitSelector?: string | null; userSelector?: string | null; username?: string | null }; autoRelaunch: boolean; checkIntervalSeconds: number; enterDoneUrlPattern?: string | null; enterSteps?: { required: boolean; selector: string; waitMs: number }[]; enterStepsEnabled: boolean; heapLimitMb: number; maxSessionMinutes: number; minReloadIntervalSeconds: number; nodeLimit: number; url: string }
   heapUsedMb: number
+  injectionSupported: boolean
+  lastEnterReason?: string | null
+  lastEnterResult?: string | null
   lastError?: string | null
+  lastReloadAt?: number | null
   lastReloadReason?: string | null
   loggedIn?: string
   nodes: number
@@ -109,6 +156,7 @@ export type StopOutput = {
   success: boolean
   summary: string
   title?: string | null
+  uptimeSeconds: number
   url?: string | null
   zoomFactor: number
 }
@@ -116,6 +164,7 @@ export type StopOutput = {
 export interface PluginRpc {
   getSettings(input: GetSettingsInput, options?: InvokeOptions): Promise<GetSettingsOutput>
   reload(input: ReloadInput, options?: InvokeOptions): Promise<ReloadOutput>
+  retryEnterSteps(input: RetryEnterStepsInput, options?: InvokeOptions): Promise<RetryEnterStepsOutput>
   saveSettings(input: SaveSettingsInput, options?: InvokeOptions): Promise<SaveSettingsOutput>
   start(input: StartInput, options?: InvokeOptions): Promise<StartOutput>
   status(input: StatusInput, options?: InvokeOptions): Promise<StatusOutput>
@@ -126,6 +175,7 @@ export function createPluginRpc(client: FengYuClient): PluginRpc {
   return {
     getSettings: (input, options) => client.invoke<GetSettingsOutput>('getSettings', input, options),
     reload: (input, options) => client.invoke<ReloadOutput>('reload', input, options),
+    retryEnterSteps: (input, options) => client.invoke<RetryEnterStepsOutput>('retryEnterSteps', input, options),
     saveSettings: (input, options) => client.invoke<SaveSettingsOutput>('saveSettings', input, options),
     start: (input, options) => client.invoke<StartOutput>('start', input, options),
     status: (input, options) => client.invoke<StatusOutput>('status', input, options),

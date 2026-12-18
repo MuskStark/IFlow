@@ -60,12 +60,30 @@ class WebKioskMessagesTest {
         WorkerLocale.set("zh");
         WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, offlineBroker());
         SaveSettingsInput bad = new SaveSettingsInput("not-a-url", null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null);
 
         RpcException e = assertThrows(RpcException.class, () -> handlers.saveSettings(bad, null));
 
         assertEquals(RpcError.Code.INVALID_ARGUMENT, e.semanticCode());
         assertEquals("大屏地址必须是完整的 http(s) 链接", e.getMessage());
+    }
+
+    @Test
+    void invalidEnterStepSettingsBecomeLocalizedErrorsToo() {
+        WorkerLocale.set("zh");
+        WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, offlineBroker());
+
+        SaveSettingsInput tooLong = new SaveSettingsInput("https://a.example/", null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null,
+                java.util.List.of(new fan.summer.webkiosk.contract.WebKioskContract.EnterStepInput(
+                        "#".repeat(KioskSettings.SELECTOR_MAX_LENGTH + 1), null, null)), null, null);
+        RpcException selectorError = assertThrows(RpcException.class, () -> handlers.saveSettings(tooLong, null));
+        assertEquals("进入步骤的选择器长度必须在 1 到 500 个字符之间", selectorError.getMessage());
+
+        SaveSettingsInput badPattern = new SaveSettingsInput("https://a.example/", null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, "([unclosed");
+        RpcException patternError = assertThrows(RpcException.class, () -> handlers.saveSettings(badPattern, null));
+        assertEquals("完成页 URL 匹配规则不是合法的正则表达式", patternError.getMessage());
     }
 
     @Test
@@ -85,7 +103,8 @@ class WebKioskMessagesTest {
         WorkerLocale.set("en");
         WebKioskRpcHandlers handlers = new WebKioskRpcHandlers(dataDir, runningBroker());
         SaveSettingsInput withPassword = new SaveSettingsInput("https://dash.example.com/", null, null,
-                null, null, null, null, true, "alice", "top-secret", false, null, null, null, null);
+                null, null, null, null, true, "alice", "top-secret", false, null, null, null, null,
+                null, null, null);
 
         handlers.saveSettings(withPassword, null);
 
@@ -132,7 +151,7 @@ class WebKioskMessagesTest {
         return new KioskBroker() {
             private KioskRuntime running() {
                 return new KioskRuntime(true, KioskRuntime.STATE_RUNNING, "https://dash.example.com/",
-                        "Dash", KioskRuntime.LOGGED_IN_YES, 0, null, 0, 0, 1.0, null);
+                        "Dash", KioskRuntime.LOGGED_IN_YES, 0, null, 0, 0, 1.0, null, 0, null);
             }
 
             @Override
@@ -152,6 +171,31 @@ class WebKioskMessagesTest {
 
             @Override
             public KioskRuntime reload(String id, String reason) {
+                return running();
+            }
+
+            @Override
+            public KioskRuntime navigate(String id, String url) {
+                return running();
+            }
+
+            @Override
+            public KioskEvalResult eval(String id, String script, int timeoutMs) {
+                return new KioskEvalResult(true, null, "");
+            }
+
+            @Override
+            public KioskRuntime inject(String id, String name, String css, String script) {
+                return running();
+            }
+
+            @Override
+            public KioskRuntime removeInject(String id, String name) {
+                return running();
+            }
+
+            @Override
+            public KioskRuntime setZoom(String id, double factor) {
                 return running();
             }
         };
@@ -175,6 +219,31 @@ class WebKioskMessagesTest {
 
         @Override
         public KioskRuntime reload(String id, String reason) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime navigate(String id, String url) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskEvalResult eval(String id, String script, int timeoutMs) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime inject(String id, String name, String css, String script) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime removeInject(String id, String name) throws KioskBrokerException {
+            throw new KioskBrokerException("no desktop shell attached to the backend", true);
+        }
+
+        @Override
+        public KioskRuntime setZoom(String id, double factor) throws KioskBrokerException {
             throw new KioskBrokerException("no desktop shell attached to the backend", true);
         }
     }

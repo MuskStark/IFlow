@@ -5,13 +5,11 @@ import { join } from 'node:path'
 
 import {
   buildOverlayScaleScript,
-  buildZoomIndicatorScript,
   clampZoom,
   defaultKioskStateFile,
   KioskStateStore,
   stepZoom,
   zoomOriginKey,
-  zoomPercent,
   ZoomWheelGate,
   WHEEL_STEP_INTERVAL_MS,
   ZOOM_MAX,
@@ -36,13 +34,8 @@ describe('zoom math', () => {
     expect(clampZoom(0)).toBe(1)
     expect(clampZoom(-2)).toBe(1)
     expect(clampZoom(2)).toBe(2)
-  })
-
-  it('formats the display percent', () => {
-    expect(zoomPercent(1)).toBe(100)
-    expect(zoomPercent(1.1)).toBe(110)
-    expect(zoomPercent(0.25)).toBe(25)
-    expect(zoomPercent(5)).toBe(500)
+    expect(clampZoom(9)).toBe(ZOOM_MAX) // kiosk_set_zoom rides the same clamp
+    expect(clampZoom(0.1)).toBe(ZOOM_MIN)
   })
 
   it('keys per-site zoom to the origin and rejects non-web URLs', () => {
@@ -78,24 +71,16 @@ describe('ZoomWheelGate', () => {
   })
 })
 
-describe('zoom indicator + overlay scale scripts', () => {
-  it('builds a closed-shadow indicator with the guarded hint hook and a fade', () => {
-    const script = buildZoomIndicatorScript({ zh: false })
-    expect(script).toContain("attachShadow({ mode: 'closed' })")
-    expect(script).toContain('fengyu-kiosk-zoom-host')
-    expect(script).toContain('__fengyuKioskZoomHint')
-    expect(script).toContain('__fengyuKioskZoomScale')
-    expect(script).toContain('"Zoom"') // en copy embedded
-    expect(buildZoomIndicatorScript({ zh: true })).toContain('页面缩放')
-  })
-
-  it('compensates the top-right overlays so they keep a constant on-screen size', () => {
+describe('overlay scale script', () => {
+  it('compensates the exit overlay so it keeps a constant on-screen size', () => {
     expect(buildOverlayScaleScript(1)).toContain('var t = "";') // no transform at 100 %
     const scaled = buildOverlayScaleScript(1.21)
     expect(scaled).toContain('scale(0.8264)')
     expect(scaled).toContain('fengyu-kiosk-exit-host')
-    expect(scaled).toContain('fengyu-kiosk-zoom-host')
     expect(scaled).toContain('transformOrigin')
+    // The zoom indicator is gone from the shell (plugins render their own chrome from the
+    // fengyu:kiosk zoom events) — the script must not reference its old host id.
+    expect(scaled).not.toContain('fengyu-kiosk-zoom-host')
   })
 })
 
@@ -127,28 +112,17 @@ describe('KioskStateStore', () => {
     expect(store.loadZoom('wall-2', 'https://a.example.com')).toBe(2)
   })
 
-  it('persists monitor visibility including an explicit OFF', () => {
-    const store = newStore()
-    expect(store.loadMonitorVisible('wall-1')).toBeNull()
-    store.saveMonitorVisible('wall-1', false)
-    expect(store.loadMonitorVisible('wall-1')).toBe(false)
-    store.saveMonitorVisible('wall-1', true)
-    expect(store.loadMonitorVisible('wall-1')).toBe(true)
-  })
-
   it('survives an app restart: a fresh instance over the same file reads everything back', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fengyu-kiosk-state-'))
     dirs.push(dir)
     const file = join(dir, 'kiosk-state.json')
     const first = new KioskStateStore(file)
     first.saveZoom('wall-1', 'https://a.example.com', 1.21)
-    first.saveMonitorVisible('wall-1', true)
     const second = new KioskStateStore(file) // simulates the restart
     expect(second.loadZoom('wall-1', 'https://a.example.com')).toBe(1.21)
-    expect(second.loadMonitorVisible('wall-1')).toBe(true)
   })
 
-  it('creates missing parent dirs, stays readable on disk, tolerates corruption', () => {
+  it('creates missing parent dirs, stays readable on disk, tolerates corruption and old files', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fengyu-kiosk-state-'))
     dirs.push(dir)
     const file = join(dir, 'nested', 'kiosk-state.json') // missing parent dir is created
@@ -162,12 +136,19 @@ describe('KioskStateStore', () => {
     writeFileSync(file, '<html>not json</html>')
     const broken = new KioskStateStore(file)
     expect(broken.loadZoom('wall-1', 'https://a.example.com')).toBeNull()
-    expect(broken.loadMonitorVisible('wall-1')).toBeNull()
 
     // An out-of-range stored factor is clamped back into the documented bounds.
-    writeFileSync(file, JSON.stringify({ version: 1, zoom: { 'wall-1': { 'https://a.example.com': 42 } }, monitor: {} }))
+    writeFileSync(file, JSON.stringify({ version: 1, zoom: { 'wall-1': { 'https://a.example.com': 42 } } }))
     const clamping = new KioskStateStore(file)
     expect(clamping.loadZoom('wall-1', 'https://a.example.com')).toBe(5)
+
+    // A legacy file with the removed monitoring record still reads (and rewrites clean).
+    writeFileSync(file, JSON.stringify({ version: 1, zoom: {}, monitor: { 'wall-1': true } }))
+    const legacy = new KioskStateStore(file)
+    expect(legacy.loadZoom('wall-1', 'https://a.example.com')).toBeNull()
+    legacy.saveZoom('wall-1', 'https://a.example.com', 1.5)
+    const rewritten = JSON.parse(readFileSync(file, 'utf8')) as { monitor?: unknown }
+    expect(rewritten.monitor).toBeUndefined()
   })
 
   it('resolves the default file under the given userData dir', () => {

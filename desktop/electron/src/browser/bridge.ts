@@ -11,9 +11,9 @@ import { createKioskWindow, systemLocale } from '../kiosk/kiosk-window'
 import { defaultKioskStateFile, KioskStateStore } from '../kiosk/kiosk-zoom'
 
 /**
- * The persisted kiosk UI state (per-origin zoom factors, monitoring-panel visibility),
- * rooted at the app's userData directory. null (no usable userData — bare test harness)
- * degrades to session-only kiosk state instead of failing the bridge.
+ * The persisted kiosk UI state (per-origin zoom factors), rooted at the app's userData
+ * directory. null (no usable userData — bare test harness) degrades to session-only kiosk
+ * state instead of failing the bridge.
  */
 function defaultKioskStore(): KioskStateStore | null {
   try {
@@ -57,7 +57,7 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
     const sessions = new BrowserSessionHub(session)
     // Kiosk windows (webkiosk plugin dashboard screens) ride the same bridge and queue;
     // their teardown is tied to the bridge so app quit / teardownShell destroys them.
-    // The store keeps per-origin zoom factors and monitoring visibility across restarts.
+    // The store keeps per-origin zoom factors across restarts.
     const kiosks = new KioskManager(createKioskWindow, systemLocale, defaultKioskStore())
     const server: Server = createServer((req, res) => {
       // CORS not needed (loopback only). Keep handlers tiny.
@@ -77,14 +77,19 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
         return
       }
       let body = ''
-      req.on('data', (c) => { body += c; if (body.length > 1_000_000) req.destroy() })
+      // Generous for a kiosk_open/kiosk_inject payload (injection items up to 256 KiB per
+      // item; the backend forwards at most its own 2 MiB payload cap, re-serialized) yet
+      // bounds what a hostile local caller can push into the main process.
+      req.on('data', (c) => { body += c; if (body.length > 4_000_000) req.destroy() })
       req.on('end', async () => {
         try {
           const { method, params } = JSON.parse(body || '{}')
           const safeParams = params && typeof params === 'object' ? params as Record<string, unknown> : {}
           const operation = operationTail.then(async () => {
             const op = String(method)
-            if (op === 'kiosk_open' || op === 'kiosk_close' || op === 'kiosk_status' || op === 'kiosk_reload' || op === 'kiosk_monitor') {
+            if (op === 'kiosk_open' || op === 'kiosk_close' || op === 'kiosk_status' || op === 'kiosk_reload'
+              || op === 'kiosk_navigate' || op === 'kiosk_eval' || op === 'kiosk_inject'
+              || op === 'kiosk_remove_inject' || op === 'kiosk_set_zoom') {
               return handleKioskOp(kiosks, op, safeParams)
             }
             if (op === 'browser_contexts') return sessions.listContexts(safeParams)

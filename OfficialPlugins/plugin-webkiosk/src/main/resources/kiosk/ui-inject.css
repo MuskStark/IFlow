@@ -1,0 +1,30 @@
+/*
+ * Page-level half of the `webkiosk.ui` injection (fan.summer.webkiosk): pins the HOST
+ * elements of the plugin-owned kiosk chrome. The monitoring card and the zoom badge
+ * themselves live in CLOSED shadow roots (their styling is inside the shadow roots created
+ * by kiosk/ui-inject.js); this sheet only anchors the two host elements so the layout is
+ * already correct even before the script applies its inline transforms.
+ *
+ * Layering: both hosts sit at the maximum z-index, like the shell's own exit overlay.
+ * The badge sits BELOW the exit overlay (top: 64px vs 12px) so both are visible at once
+ * in the top-right corner.
+ */
+
+#webkiosk-ui-host {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 2147483647;
+  pointer-events: none;
+  transform-origin: top left;
+}
+
+#webkiosk-ui-badge {
+  position: fixed;
+  /* below the shell's exit overlay so both are visible at once */
+  top: 64px;
+  right: 12px;
+  z-index: 2147483647;
+  pointer-events: none;
+  transform-origin: top right;
+}

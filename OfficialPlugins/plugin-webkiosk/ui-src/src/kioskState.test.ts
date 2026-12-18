@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { GetSettingsOutput } from './generated/fengyu-rpc'
 import {
+  MAX_ENTER_STEPS,
   buildSavePayload,
+  enterResultView,
   formFromSettings,
   loginStateKey,
   reloadReasonKey,
+  sanitizeEnterSteps,
+  uptimeClock,
   usageLevel,
   usagePercent,
   zoomPercent,
+  type EnterStepForm,
   type KioskForm,
 } from './kioskState'
 
@@ -27,6 +32,9 @@ const baseForm: KioskForm = {
   passwordSelector: '',
   submitSelector: '',
   loginUrlPattern: '',
+  enterSteps: [],
+  enterStepsEnabled: false,
+  enterDoneUrlPattern: '',
 }
 
 function settingsWithLogin(login: Partial<NonNullable<GetSettingsOutput['autoLogin']>>): GetSettingsOutput {
@@ -38,6 +46,9 @@ function settingsWithLogin(login: Partial<NonNullable<GetSettingsOutput['autoLog
     checkIntervalSeconds: 15,
     minReloadIntervalSeconds: 60,
     autoRelaunch: true,
+    enterSteps: [],
+    enterStepsEnabled: false,
+    enterDoneUrlPattern: null,
     autoLogin: {
       enabled: false,
       hasPassword: false,
@@ -83,6 +94,131 @@ describe('zoom factor display', () => {
     expect(zoomPercent(0)).toBe(100)
     expect(zoomPercent(Number.NaN)).toBe(100)
     expect(zoomPercent(-1)).toBe(100)
+  })
+})
+
+describe('uptime clock', () => {
+  it('formats a locale-neutral H:MM:SS clock', () => {
+    expect(uptimeClock(0)).toBe('0:00:00')
+    expect(uptimeClock(59)).toBe('0:00:59')
+    expect(uptimeClock(3600)).toBe('1:00:00')
+    expect(uptimeClock(3665)).toBe('1:01:05')
+    expect(uptimeClock(86400 + 125)).toBe('24:02:05')
+  })
+
+  it('treats missing or invalid values as zero', () => {
+    expect(uptimeClock(undefined)).toBe('0:00:00')
+    expect(uptimeClock(null)).toBe('0:00:00')
+    expect(uptimeClock(-5)).toBe('0:00:00')
+    expect(uptimeClock(Number.NaN)).toBe('0:00:00')
+  })
+})
+
+describe('enter step sanitizing', () => {
+  const step = (selector: string, waitMs?: number, required?: boolean): Partial<EnterStepForm> =>
+    ({ selector, ...(waitMs !== undefined ? { waitMs } : {}), ...(required !== undefined ? { required } : {}) })
+
+  it('trims selectors, drops blanks and clamps waitMs', () => {
+    const steps = sanitizeEnterSteps([
+      step('  #nav  ', 1200, true),
+      step('   ', 100, true),
+      step('button.present', undefined, undefined),
+      step('.tab', -50, false),
+      step('.huge', 999_999, false),
+    ])
+    expect(steps).toEqual([
+      { selector: '#nav', waitMs: 1200, required: true },
+      { selector: 'button.present', waitMs: 500, required: false },
+      { selector: '.tab', waitMs: 0, required: false },
+      { selector: '.huge', waitMs: 60_000, required: false },
+    ])
+  })
+
+  it('caps the list at the worker maximum', () => {
+    const many = Array.from({ length: 30 }, (_, i) => step(`#s${i}`, 10, false))
+    expect(sanitizeEnterSteps(many)).toHaveLength(MAX_ENTER_STEPS)
+  })
+
+  it('tolerates junk rows and non-array input', () => {
+    expect(sanitizeEnterSteps([null, undefined, 42])).toEqual([])
+    expect(sanitizeEnterSteps('nope')).toEqual([])
+    expect(sanitizeEnterSteps([{ selector: 42, waitMs: 'x' }])).toEqual([])
+  })
+})
+
+describe('enter result display', () => {
+  it('maps the fixed states onto their i18n keys', () => {
+    expect(enterResultView('not-run')).toEqual({ key: 'wk.enter.state.notRun' })
+    expect(enterResultView('running')).toEqual({ key: 'wk.enter.state.running' })
+    expect(enterResultView('done')).toEqual({ key: 'wk.enter.state.done' })
+  })
+
+  it('maps a failure to a 1-based step number', () => {
+    expect(enterResultView('failed:0')).toEqual({ key: 'wk.enter.state.failed', arg: 1 })
+    expect(enterResultView('failed:2')).toEqual({ key: 'wk.enter.state.failed', arg: 3 })
+  })
+
+  it('falls back to not-run for missing or foreign values', () => {
+    expect(enterResultView(null)).toEqual({ key: 'wk.enter.state.notRun' })
+    expect(enterResultView(undefined)).toEqual({ key: 'wk.enter.state.notRun' })
+    expect(enterResultView('page-text')).toEqual({ key: 'wk.enter.state.notRun' })
+    expect(enterResultView('failed:')).toEqual({ key: 'wk.enter.state.notRun' })
+  })
+})
+
+describe('enter steps in the form and payload', () => {
+  it('copies the saved steps into the editable form', () => {
+    const saved = settingsWithLogin({})
+    saved.enterSteps = [
+      { selector: '#nav', waitMs: 800, required: true },
+      { selector: 'button.present', waitMs: 500, required: false },
+    ]
+    saved.enterStepsEnabled = true
+    saved.enterDoneUrlPattern = 'present'
+    const form = formFromSettings(saved)
+    expect(form.enterSteps).toEqual([
+      { selector: '#nav', waitMs: 800, required: true },
+      { selector: 'button.present', waitMs: 500, required: false },
+    ])
+    expect(form.enterStepsEnabled).toBe(true)
+    expect(form.enterDoneUrlPattern).toBe('present')
+  })
+
+  it('omits the step list when the form and the saved settings are both empty', () => {
+    const payload = buildSavePayload(baseForm, null)
+    expect(Object.hasOwn(payload, 'enterSteps')).toBe(false)
+    expect(payload.enterStepsEnabled).toBe(false)
+    expect(Object.hasOwn(payload, 'enterDoneUrlPattern')).toBe(false)
+  })
+
+  it('sends a sanitized step list and keeps the enabled switch', () => {
+    const form: KioskForm = {
+      ...baseForm,
+      enterStepsEnabled: true,
+      enterSteps: [
+        { selector: ' #nav ', waitMs: 10_000, required: true },
+        { selector: '   ', waitMs: 0, required: false },
+      ],
+      enterDoneUrlPattern: 'present|bigscreen',
+    }
+    const payload = buildSavePayload(form, null)
+    expect(payload.enterSteps).toEqual([{ selector: '#nav', waitMs: 10_000, required: true }])
+    expect(payload.enterStepsEnabled).toBe(true)
+    expect(payload.enterDoneUrlPattern).toBe('present|bigscreen')
+  })
+
+  it('sends an empty step list when a saved list must be clearable', () => {
+    const saved = settingsWithLogin({})
+    saved.enterSteps = [{ selector: '#old', waitMs: 500, required: false }]
+    const payload = buildSavePayload(baseForm, saved)
+    expect(payload.enterSteps).toEqual([])
+  })
+
+  it('sends a blank done pattern when a stored pattern must be clearable', () => {
+    const saved = settingsWithLogin({})
+    saved.enterDoneUrlPattern = 'present'
+    const payload = buildSavePayload(baseForm, saved)
+    expect(payload.enterDoneUrlPattern).toBe('')
   })
 })
 

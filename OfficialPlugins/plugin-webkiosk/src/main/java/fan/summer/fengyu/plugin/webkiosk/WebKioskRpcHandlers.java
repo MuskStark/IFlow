@@ -8,6 +8,7 @@ import fan.summer.webkiosk.contract.WebKioskContract.GetSettingsInput;
 import fan.summer.webkiosk.contract.WebKioskContract.KioskConfig;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadInput;
 import fan.summer.webkiosk.contract.WebKioskContract.ReloadOutput;
+import fan.summer.webkiosk.contract.WebKioskContract.RetryInput;
 import fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput;
 import fan.summer.webkiosk.contract.WebKioskContract.StartInput;
 import fan.summer.webkiosk.contract.WebKioskContract.StatusInput;
@@ -63,6 +64,15 @@ public final class WebKioskRpcHandlers {
 
     public ReloadOutput reload(ReloadInput input, RpcContext ctx) {
         return manager.reload(input == null ? null : input.reason());
+    }
+
+    /** The panel's "retry the enter steps now" button: re-runs the walk on the live page. */
+    public StatusOutput retryEnterSteps(RetryInput input, RpcContext ctx) {
+        try {
+            return manager.retryEnterSteps();
+        } catch (IllegalArgumentException invalid) {
+            throw invalidArgument(invalid);
+        }
     }
 
     public KioskConfig getSettings(GetSettingsInput input, RpcContext ctx) {

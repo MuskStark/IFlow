@@ -1,5 +1,7 @@
 package fan.summer.fengyu.plugin.webkiosk;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -21,9 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Pins the wire contract of the production broker against a local loopback HTTP stub: the
  * {@code {method, params}} envelope, the {@code X-Kiosk-Token} credential header, answer parsing,
- * and the mapping of the broker's {@code DESKTOP_UNAVAILABLE}/{@code BRIDGE_UNAVAILABLE} codes to
- * {@code desktopUnavailable}. The password appears only inside a {@code kiosk_open} payload and
- * never in any thrown message.
+ * the mapping of the broker's {@code DESKTOP_UNAVAILABLE}/{@code BRIDGE_UNAVAILABLE} codes to
+ * {@code desktopUnavailable} and of {@code FORBIDDEN}/{@code INVALID_METHOD} (and an old shell's
+ * plain "unknown method" rejection) to {@code unsupportedOperation}. The password appears only
+ * inside a {@code kiosk_open} payload and never in any thrown message; the injection css/script
+ * ride in {@code kiosk_open}/{@code kiosk_inject} params and never in an answer or exception.
  */
 class HttpKioskBrokerTest {
 
@@ -58,10 +62,16 @@ class HttpKioskBrokerTest {
         }
     }
 
+    private static OpenRequest.Injection injection() {
+        return new OpenRequest.Injection(KioskUiAssets.INJECTION_NAME, "/* panel css */",
+                "(function () { var CFG = {'version':'vabc','enter':{'steps':[]}}; })();");
+    }
+
     private static OpenRequest openRequest() {
         return new OpenRequest("fan.summer.webkiosk", "https://dash.example.com/screen",
                 new OpenRequest.Limits(2048, 500_000, 120, 20, 90), true,
-                new OpenRequest.Login(true, "alice", "top-secret", "#user", null, "", "login"));
+                new OpenRequest.Login(true, "alice", "top-secret", "#user", null, "", "login"),
+                injection());
     }
 
     /**
@@ -81,7 +91,8 @@ class HttpKioskBrokerTest {
         HttpKioskBroker broker = start();
         responseBody.set("{\"success\":true,\"summary\":\"kiosk is running\",\"state\":\"running\","
                 + "\"url\":\"https://dash.example.com/screen\",\"title\":\"Dash\",\"loggedIn\":\"yes\","
-                + "\"reloadCount\":0,\"heapUsedMb\":120,\"nodes\":50000,\"zoomFactor\":1.5}");
+                + "\"reloadCount\":0,\"heapUsedMb\":120,\"nodes\":50000,\"zoomFactor\":1.5,"
+                + "\"uptimeSeconds\":42,\"lastReloadAt\":1700000000000}");
 
         KioskRuntime answer = broker.open(openRequest());
 
@@ -92,6 +103,8 @@ class HttpKioskBrokerTest {
         assertEquals(120, answer.heapUsedMb());
         assertEquals(50_000, answer.nodes());
         assertEquals(1.5, answer.zoomFactor(), 1e-9);
+        assertEquals(42, answer.uptimeSeconds(), "the additive uptime field reaches the worker");
+        assertEquals(1_700_000_000_000L, answer.lastReloadAt(), "the additive reload timestamp reaches the worker");
 
         String sent = bodies.get(0);
         assertTrue(sent.contains("\"method\":\"kiosk_open\""), "body was: " + sent);
@@ -113,6 +126,37 @@ class HttpKioskBrokerTest {
     }
 
     @Test
+    void openCarriesThePluginUiInjection() throws Exception {
+        HttpKioskBroker broker = start();
+        responseBody.set("{\"success\":true,\"state\":\"running\"}");
+
+        broker.open(openRequest());
+
+        String sent = bodies.get(0);
+        int injectAt = sent.indexOf("\"inject\":[{");
+        assertTrue(injectAt > 0, "kiosk_open must carry the webkiosk.ui injection; body was: " + sent);
+        String inject = sent.substring(injectAt, sent.indexOf("}]", injectAt) + 2);
+        assertTrue(inject.contains("\"name\":\"webkiosk.ui\""), inject);
+        assertTrue(inject.contains("\"css\":\"/* panel css */\""), inject);
+        // Gson escapes '=' as \u003d inside the JSON string; assert the unescaped prefix only.
+        assertTrue(inject.contains("\"script\":\"(function () { var CFG"), inject);
+        // The script and the login password must not leak into the answer half of the exchange.
+        assertFalse(responseBody.get().contains("top-secret"));
+    }
+
+    @Test
+    void openWithoutAnInjectionOmitsTheField() throws Exception {
+        HttpKioskBroker broker = start();
+        responseBody.set("{\"success\":true,\"state\":\"stopped\"}");
+
+        broker.open(new OpenRequest("fan.summer.webkiosk", "https://a.example/",
+                new OpenRequest.Limits(128, 10_000, 0, 5, 10), false, null, null));
+
+        assertFalse(bodies.get(0).contains("\"inject\""), "no injection → no inject field");
+        assertFalse(bodies.get(0).contains("\"login\""), "null login → no login field");
+    }
+
+    @Test
     void closeStatusAndReloadSendTheirMinimalParams() throws Exception {
         HttpKioskBroker broker = start();
         responseBody.set("{\"success\":true,\"state\":\"stopped\"}");
@@ -127,6 +171,65 @@ class HttpKioskBrokerTest {
         String reload = bodies.get(2);
         assertTrue(reload.contains("\"method\":\"kiosk_reload\""), reload);
         assertTrue(reload.contains("\"reason\":\"manual\""), "a blank reason becomes manual");
+    }
+
+    @Test
+    void theNewOpsSendTheirMinimalParams() throws Exception {
+        HttpKioskBroker broker = start();
+        responseBody.set("{\"success\":true,\"state\":\"running\"}");
+
+        broker.navigate("fan.summer.webkiosk", "https://other.example/screen");
+        broker.inject("fan.summer.webkiosk", "webkiosk.ui", "/* css */", "(function(){})();");
+        broker.removeInject("fan.summer.webkiosk", "webkiosk.ui");
+        broker.setZoom("fan.summer.webkiosk", 1.25);
+
+        assertTrue(bodies.get(0).contains("\"method\":\"kiosk_navigate\""), bodies.get(0));
+        assertTrue(bodies.get(0).contains("\"url\":\"https://other.example/screen\""), bodies.get(0));
+
+        String inject = bodies.get(1);
+        assertTrue(inject.contains("\"method\":\"kiosk_inject\""), inject);
+        assertTrue(inject.contains("\"name\":\"webkiosk.ui\""), inject);
+        assertTrue(inject.contains("\"css\":\"/* css */\""), inject);
+        assertTrue(inject.contains("\"script\":\"(function(){})();\""), inject);
+
+        String remove = bodies.get(2);
+        assertTrue(remove.contains("\"method\":\"kiosk_remove_inject\""), remove);
+        assertTrue(remove.contains("\"name\":\"webkiosk.ui\""), remove);
+
+        String zoom = bodies.get(3);
+        assertTrue(zoom.contains("\"method\":\"kiosk_set_zoom\""), zoom);
+        assertTrue(zoom.contains("\"factor\":1.25"), zoom);
+    }
+
+    @Test
+    void evalSendsItsParamsAndParsesTheValueAnswer() throws Exception {
+        HttpKioskBroker broker = start();
+        responseBody.set("{\"success\":true,\"value\":{\"state\":\"done\",\"step\":-1,\"reason\":\"\"},"
+                + "\"summary\":\"evaluated\"}");
+
+        KioskEvalResult result = broker.eval("fan.summer.webkiosk",
+                KioskUiAssets.READ_ENTER_RESULT_SCRIPT, 3000);
+
+        assertTrue(result.success());
+        JsonObject value = JsonParser.parseString(String.valueOf(result.value())).getAsJsonObject();
+        assertEquals("done", value.get("state").getAsString());
+        assertEquals(-1, value.get("step").getAsInt());
+
+        String sent = bodies.get(0);
+        assertTrue(sent.contains("\"method\":\"kiosk_eval\""), sent);
+        assertTrue(sent.contains("\"timeoutMs\":3000"), sent);
+        assertTrue(sent.contains("\"script\":\"window.__fengyuKioskEnterResult || null\""), sent);
+    }
+
+    @Test
+    void anEvalFailureAnswerThrowsLikeAnyOtherOp() throws Exception {
+        HttpKioskBroker broker = start();
+        responseBody.set("{\"success\":false,\"summary\":\"kiosk fan.summer.webkiosk is not open\"}");
+
+        KioskBrokerException e = assertThrows(KioskBrokerException.class,
+                () -> broker.eval("fan.summer.webkiosk", "1+1", 1000));
+        assertFalse(e.unsupportedOperation());
+        assertFalse(e.getMessage().contains("1+1"), "the script text must never ride in the exception");
     }
 
     @Test
@@ -165,6 +268,25 @@ class HttpKioskBrokerTest {
     }
 
     @Test
+    void privilegedOpRefusalsMeanTheBuildIsTooOldNotTheShellIsGone() throws Exception {
+        HttpKioskBroker broker = start();
+
+        for (String code : new String[] { "FORBIDDEN", "INVALID_METHOD" }) {
+            responseBody.set("{\"success\":false,\"code\":\"" + code + "\",\"summary\":\"" + code + "\"}");
+            KioskBrokerException e = assertThrows(KioskBrokerException.class,
+                    () -> broker.inject("fan.summer.webkiosk", "webkiosk.ui", "", "1"), code);
+            assertTrue(e.unsupportedOperation(), code + " means this desktop build is too old");
+            assertFalse(e.desktopUnavailable(), code + " must NOT read as 'no desktop app'");
+        }
+
+        // An OLD shell answers success:false without a structured code ("unknown method: …").
+        responseBody.set("{\"success\":false,\"summary\":\"unknown method: kiosk_inject\"}");
+        KioskBrokerException plain = assertThrows(KioskBrokerException.class,
+                () -> broker.inject("fan.summer.webkiosk", "webkiosk.ui", "", "1"));
+        assertTrue(plain.unsupportedOperation());
+    }
+
+    @Test
     void aFailedOpRaisesABrokerExceptionWithTheBackendSummary() throws Exception {
         HttpKioskBroker broker = start();
         responseBody.set("{\"success\":false,\"code\":\"INVALID_PARAMS\",\"summary\":\"url must be an absolute http(s) URL\"}");
@@ -173,6 +295,7 @@ class HttpKioskBrokerTest {
                 () -> broker.open(openRequest()));
 
         assertFalse(e.desktopUnavailable());
+        assertFalse(e.unsupportedOperation(), "INVALID_PARAMS is a validation error, not a too-old build");
         assertTrue(e.getMessage().contains("url must be an absolute http(s) URL"));
         // The password rode in the request, but it never comes back in the exception message.
         assertFalse(e.getMessage().contains("top-secret"));
@@ -186,6 +309,7 @@ class HttpKioskBrokerTest {
         KioskBrokerException rejected = assertThrows(KioskBrokerException.class,
                 () -> broker.status("fan.summer.webkiosk"));
         assertFalse(rejected.desktopUnavailable(), "a bad credential is a configuration problem, not a missing shell");
+        assertFalse(rejected.unsupportedOperation());
 
         responseStatus.set(404);
         KioskBrokerException missing = assertThrows(KioskBrokerException.class,
@@ -220,6 +344,8 @@ class HttpKioskBrokerTest {
         assertEquals(0, answer.nodes());
         assertEquals(1.0, answer.zoomFactor(), 1e-9, "an older shell without the additive field reports 100 %");
         assertNull(answer.lastError());
+        assertEquals(0, answer.uptimeSeconds(), "an older shell without uptime reports 0");
+        assertNull(answer.lastReloadAt(), "an older shell without the timestamp reports null");
     }
 
     @Test

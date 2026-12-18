@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { KioskStateStore } from '../src/kiosk/kiosk-zoom'
+import { injectionStyleId } from '../src/kiosk/kiosk-inject'
 
 /**
  * Kiosk lifecycle tests. The kiosk-window module is mocked with a scriptable fake handle so
@@ -24,6 +25,11 @@ vi.mock('../src/kiosk/kiosk-window', () => ({
 
 const { KioskManager } = await import('../src/kiosk/kiosk-manager')
 
+/** True when an evaluate payload is a `fengyu:kiosk` event dispatch (bootstrap + CustomEvent). */
+const isKioskEventScript = (script: string): boolean => script.includes("new CustomEvent('fengyu:kiosk'")
+const isKioskEventOfType = (script: string, type: string): boolean =>
+  isKioskEventScript(script) && script.includes(`"type":"${type}"`)
+
 /** Scriptable fake kiosk window: records calls, replays queued evaluate answers. */
 class FakeWindow {
   static all: FakeWindow[] = []
@@ -34,6 +40,8 @@ class FakeWindow {
   loadFailures: Array<() => void> = []
   reloadCalls: string[] = []
   evals: string[] = []
+  /** The userGesture flag of each evaluate call, aligned with `evals`. */
+  gestureFlags: boolean[] = []
   /** Popped (in order) for each evaluate call; a function answer receives the script. */
   answers: Array<unknown> = []
   /** Fallback when the queue is empty; null → evaluate resolves null. */
@@ -51,7 +59,6 @@ class FakeWindow {
   private closedCbs: Array<() => void> = []
   private escCbs: Array<() => void> = []
   private zoomCbs: Array<(direction: 'in' | 'out' | 'reset', source: 'key' | 'wheel') => void> = []
-  private monitorCbs: Array<() => void> = []
 
   constructor() { FakeWindow.all.push(this) }
 
@@ -67,8 +74,9 @@ class FakeWindow {
   url(): string { return this.destroyed ? '' : this.currentUrl }
   title(): string { return this.currentTitle }
 
-  async evaluate<T>(script: string): Promise<T> {
+  async evaluate<T>(script: string, userGesture = false): Promise<T> {
     this.evals.push(script)
+    this.gestureFlags.push(userGesture)
     if (this.answers.length > 0) {
       const next = this.answers.shift()
       return (typeof next === 'function' ? (next as (s: string) => unknown)(script) : next) as T
@@ -90,7 +98,6 @@ class FakeWindow {
   onEscapeHold(cb: () => void): void { this.escCbs.push(cb) }
   setZoomEnabled(enabled: boolean): void { this.zoomEnabled = enabled }
   onZoomCommand(cb: (direction: 'in' | 'out' | 'reset', source: 'key' | 'wheel') => void): void { this.zoomCbs.push(cb) }
-  onMonitorToggle(cb: () => void): void { this.monitorCbs.push(cb) }
   applyZoom(factor: number): void {
     this.applyZoomCalls.push(factor)
     this.zoomFactorValue = factor
@@ -116,7 +123,6 @@ class FakeWindow {
   emitZoomCommand(direction: 'in' | 'out' | 'reset', source: 'key' | 'wheel' = 'key'): void {
     for (const cb of this.zoomCbs) cb(direction, source)
   }
-  emitMonitorToggle(): void { for (const cb of this.monitorCbs) cb() }
 }
 
 const SECRET = 'top-secret-pw'
@@ -137,6 +143,8 @@ function openParams(overrides: Record<string, unknown> = {}) {
     hidden: false,
     showExit: true,
     allowZoom: true,
+    permissions: ['fullscreen'],
+    inject: [],
     ...overrides,
   }
 }
@@ -170,7 +178,7 @@ describe('open', () => {
     expect(r.success).toBe(true)
     expect(r.summary).toBe('kiosk wall-1 opened at https://kiosk.example.com/board')
     expect(createKioskWindowMock).toHaveBeenCalledTimes(1)
-    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', false)
+    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', false, ['fullscreen'])
     expect(FakeWindow.all[0].loadCalls).toEqual(['https://kiosk.example.com/board'])
     const status = manager.status('wall-1')
     expect(status).toMatchObject({
@@ -181,9 +189,9 @@ describe('open', () => {
     expect(r).toMatchObject({ success: true, state: 'running', url: 'https://kiosk.example.com/board' })
   })
 
-  it('forwards the hidden test-hook flag to the window factory', async () => {
-    await manager.open(openParams({ hidden: true }))
-    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', true)
+  it('forwards the hidden test-hook flag and the permission allowlist to the window factory', async () => {
+    await manager.open(openParams({ hidden: true, permissions: [] }))
+    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', true, [])
   })
 
   it('reports failure when window creation throws', async () => {
@@ -256,6 +264,33 @@ describe('open', () => {
     ])
   })
 
+  it('ignores a permissions change on a LIVE window, keeps reporting the effective allowlist', async () => {
+    // The live window's session permission handlers closed over the ORIGINAL allowlist at
+    // creation (createKioskWindow cannot swap them in place). A re-applied open must keep
+    // config/status on the EFFECTIVE list and defer the change to the next kiosk start.
+    await manager.open(openParams({ permissions: ['fullscreen'] }))
+    const r = await manager.open(openParams({ permissions: [] }))
+    expect(r.success).toBe(true)
+    expect(String(r.summary)).toContain('the requested permissions change takes effect on the next kiosk start')
+    // Still ONE window, still created with the ORIGINAL allowlist.
+    expect(createKioskWindowMock).toHaveBeenCalledTimes(1)
+    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', false, ['fullscreen'])
+    // status() reports what is ENFORCED, not what was requested.
+    expect(manager.status('wall-1').permissions).toEqual(['fullscreen'])
+
+    // An unchanged list re-applies silently (no note).
+    const same = await manager.open(openParams({ permissions: ['fullscreen'] }))
+    expect(String(same.summary)).toBe('kiosk wall-1 configuration updated')
+
+    // A window-less kiosk (stopped → reopen) accepts the new list: the fresh launch passes
+    // it to the factory.
+    manager.close('wall-1')
+    const r2 = await manager.open(openParams({ permissions: [] }))
+    expect(r2.success).toBe(true)
+    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', false, [])
+    expect(manager.status('wall-1').permissions).toEqual([])
+  })
+
   it('reopens a stopped entry and replaces a pending relaunch immediately', async () => {
     vi.useFakeTimers()
     await manager.open(openParams({ autoRelaunch: true }))
@@ -289,6 +324,11 @@ describe('close / teardown', () => {
       heapUsedMb: 0,
       nodes: 0,
       zoomFactor: 1,
+      uptimeSeconds: 0,
+      lastReloadAt: null,
+      sampledAt: null,
+      permissions: [],
+      inject: [],
       lastError: '',
     })
     expect(FakeWindow.all[0].destroyed).toBe(true)
@@ -310,6 +350,11 @@ describe('close / teardown', () => {
       heapUsedMb: 0,
       nodes: 0,
       zoomFactor: 1,
+      uptimeSeconds: 0,
+      lastReloadAt: null,
+      sampledAt: null,
+      permissions: [],
+      inject: [],
       lastError: '',
       summary: 'kiosk wall-1 is not open',
     })
@@ -1009,6 +1054,11 @@ describe('exit affordances', () => {
       heapUsedMb: 0,
       nodes: 0,
       zoomFactor: 1,
+      uptimeSeconds: 0,
+      lastReloadAt: null,
+      sampledAt: null,
+      permissions: [],
+      inject: [],
       lastError: '',
       summary: 'kiosk wall-1 is not open',
     })
@@ -1041,7 +1091,7 @@ describe('exit affordances', () => {
   })
 })
 
-// ── browser-style zoom (Feature: zoom of the page content) ──────────────────────────
+// ── browser-style zoom (window-level input, stays in the shell) ──────────────────────
 
 describe('browser-style zoom', () => {
   const URL_A = 'https://kiosk.example.com/board'
@@ -1061,7 +1111,7 @@ describe('browser-style zoom', () => {
     mkdtempDirs.length = 0
   })
 
-  it('steps in/out multiplicative, shows the indicator and persists per origin', async () => {
+  it('steps in/out multiplicative, reports the zoom event and persists per origin', async () => {
     const store = newTrackedStore()
     manager = new KioskManager(createKioskWindowMock, () => 'en', store)
     await manager.open(openParams())
@@ -1071,7 +1121,9 @@ describe('browser-style zoom', () => {
     win.emitZoomCommand('in', 'key')
     expect(win.applyZoomCalls).toEqual([1, 1.1]) // [0]: the default apply on did-navigate
     expect(manager.status('wall-1').zoomFactor).toBe(1.1)
-    expect(win.evals.some((s) => s.includes('__fengyuKioskZoomHint(110)'))).toBe(true)
+    // The zoom indicator is gone; the page learns the factor via the fengyu:kiosk event.
+    expect(win.evals.some((s) => isKioskEventOfType(s, 'zoom')
+      && s.includes(JSON.stringify({ type: 'zoom', factor: 1.1 })))).toBe(true)
     expect(store.loadZoom('wall-1', new URL(URL_A).origin)).toBe(1.1)
 
     win.emitZoomCommand('in', 'key')
@@ -1157,7 +1209,7 @@ describe('browser-style zoom', () => {
     expect(store.loadZoom('wall-1', new URL(URL_A).origin)).toBe(1.1)
   })
 
-  it('allowZoom:false suppresses commands, the indicator and persistence (fixed layout)', async () => {
+  it('allowZoom:false suppresses commands, events and persistence (fixed layout)', async () => {
     const store = newTrackedStore()
     manager = new KioskManager(createKioskWindowMock, () => 'en', store)
     await manager.open(openParams({ allowZoom: false }))
@@ -1167,7 +1219,7 @@ describe('browser-style zoom', () => {
     win.emitZoomCommand('in', 'key')
     win.emitZoomCommand('reset', 'key')
     expect(win.applyZoomCalls).toEqual([]) // never zoomed
-    expect(win.evals.some((s) => s.includes('__fengyuKioskZoomHint'))).toBe(false)
+    expect(win.evals.some((s) => isKioskEventOfType(s, 'zoom'))).toBe(false)
     expect(manager.status('wall-1').zoomFactor).toBe(1)
     expect(store.loadZoom('wall-1', new URL(URL_A).origin)).toBeNull()
 
@@ -1194,159 +1246,348 @@ describe('browser-style zoom', () => {
     expect(win.applyZoomCalls).toEqual([1, 1.1, 1.21, 1.331])
   })
 
-  it('injects the zoom indicator and the compensation transform with the page chrome', async () => {
+  it('applies the exit-overlay compensation transform with the page chrome', async () => {
     await manager.open(openParams())
     const win = FakeWindow.all[0]
     win.emitDidNavigate(URL_A)
     win.emitZoomCommand('in', 'key')
     win.emitLoaded() // afterLoad → armPageChrome
-    expect(win.evals.some((s) => s.includes('fengyu-kiosk-zoom-host') && s.includes('attachShadow'))).toBe(true)
+    // The zoom indicator is gone from the shell (plugins render their own chrome from the
+    // zoom events); only the exit overlay is compensated now.
+    expect(win.evals.some((s) => s.includes('fengyu-kiosk-zoom-host'))).toBe(false)
     const scale = win.evals.filter((s) => s.includes('fengyu-kiosk-exit-host') && s.includes('transform'))
     expect(scale[scale.length - 1]).toContain(String(Math.round((1 / 1.1) * 10_000) / 10_000))
   })
 })
 
-// ── floating monitoring panel (Feature: monitor) ────────────────────────────────────
+// ── generic base: kiosk_set_zoom ─────────────────────────────────────────────────────
 
-describe('monitoring panel', () => {
+describe('kiosk_set_zoom op', () => {
   const URL_A = 'https://kiosk.example.com/board'
+  const mkdtempDirs: string[] = []
 
-  function tempStore(): KioskStateStore {
+  function newTrackedStore(): KioskStateStore {
     const dir = mkdtempSync(join(tmpdir(), 'fengyu-kiosk-state-'))
     mkdtempDirs.push(dir)
     return new KioskStateStore(join(dir, 'kiosk-state.json'))
   }
-
-  const mkdtempDirs: string[] = []
 
   afterEach(() => {
     for (const dir of mkdtempDirs) rmSync(dir, { recursive: true, force: true })
     mkdtempDirs.length = 0
   })
 
-  const isPanelScript = (s: string): boolean => s.includes('fengyu-kiosk-monitor-host') && s.includes('attachShadow')
-  const isUpdateScript = (s: string): boolean => s.includes('window.__fengyuKioskMonitorUpdate') && s.includes('var p =')
-  const isRemoveScript = (s: string): boolean => s.includes('__fengyuKioskMonitorHost = false')
-
-  /** The FakeWindow handler answers the guard sample and the panel's 1 Hz update script. */
-  function sampleHandler(heapMb = 120, nodes = 4_000): void {
-    FakeWindow.all.forEach((w) => {
-      w.handler = (script) => {
-        if (script.includes('performance.memory')) return { heap: heapMb * 1024 * 1024, nodes, href: w.currentUrl }
-        if (isUpdateScript(script)) return { heap: heapMb * 1024 * 1024, nodes }
-        return null
-      }
-    })
-  }
-
-  it('the shortcut toggles the panel, persists the state and it comes back after reload', async () => {
-    vi.useFakeTimers()
-    const store = tempStore()
+  it('applies a clamped factor, persists it per origin and reports the zoom event', async () => {
+    const store = newTrackedStore()
     manager = new KioskManager(createKioskWindowMock, () => 'en', store)
     await manager.open(openParams())
     const win = FakeWindow.all[0]
     win.emitDidNavigate(URL_A)
-    sampleHandler()
+    const applied = () => win.applyZoomCalls[win.applyZoomCalls.length - 1]
 
-    win.emitMonitorToggle() // Ctrl/Cmd+Alt+M
-    expect(store.loadMonitorVisible('wall-1')).toBe(true)
-    expect(win.evals.some(isPanelScript)).toBe(true)
-    expect(manager.status('wall-1')).toMatchObject({ success: true })
+    const r = manager.setZoom('wall-1', 1.3)
+    expect(r.success).toBe(true)
+    expect(String(r.summary)).toContain('zoom set to 130%')
+    expect(manager.status('wall-1').zoomFactor).toBe(1.3)
+    expect(store.loadZoom('wall-1', new URL(URL_A).origin)).toBe(1.3)
+    const zoomEvent = win.evals.filter((s) => isKioskEventOfType(s, 'zoom'))
+    expect(zoomEvent[zoomEvent.length - 1]).toContain(JSON.stringify({ type: 'zoom', factor: 1.3 }))
 
-    // One sample per second while visible: heap/nodes land in kiosk_status too.
-    const updatesBefore = win.evals.filter(isUpdateScript).length
-    await vi.advanceTimersByTimeAsync(1_100)
-    expect(win.evals.filter(isUpdateScript).length).toBe(updatesBefore + 1)
-    expect(manager.status('wall-1')).toMatchObject({ heapUsedMb: 120, nodes: 4_000 })
+    // Out-of-range factors are clamped into the documented 25 %–500 % window.
+    manager.setZoom('wall-1', 99)
+    expect(applied()).toBe(5)
+    expect(manager.status('wall-1').zoomFactor).toBe(5)
+    manager.setZoom('wall-1', 0.01)
+    expect(applied()).toBe(0.25)
 
-    // The panel re-arms on every new document while visible.
+    // 1 (reset) deletes the stored origin like a keyboard reset.
+    manager.setZoom('wall-1', 1)
+    expect(store.loadZoom('wall-1', new URL(URL_A).origin)).toBeNull()
+  })
+
+  it('is a no-op with a summary for fixed-layout kiosks (allowZoom:false)', async () => {
+    const store = newTrackedStore()
+    manager = new KioskManager(createKioskWindowMock, () => 'en', store)
+    await manager.open(openParams({ allowZoom: false }))
+    const win = FakeWindow.all[0]
+    win.emitDidNavigate(URL_A)
+    const r = manager.setZoom('wall-1', 2)
+    expect(r.success).toBe(true)
+    expect(String(r.summary)).toContain('zoom is disabled')
+    expect(win.applyZoomCalls).toEqual([])
+    expect(store.loadZoom('wall-1', new URL(URL_A).origin)).toBeNull()
+    expect(win.evals.some((s) => isKioskEventOfType(s, 'zoom'))).toBe(false)
+  })
+
+  it('fails for unknown or window-less kiosks', async () => {
+    expect(manager.setZoom('ghost', 2)).toEqual({ success: false, summary: 'kiosk ghost is not running' })
+    await manager.open(openParams({ autoRelaunch: false }))
+    FakeWindow.all[0].destroy()
+    expect(manager.setZoom('wall-1', 2)).toEqual({ success: false, summary: 'kiosk wall-1 is not running' })
+  })
+})
+
+// ── generic base: persistent injections + the fengyu:kiosk event channel ─────────────
+
+describe('persistent injections', () => {
+  const injections = [
+    { name: 'badge', css: '.badge{}', script: 'window.__badge = 1' },
+    { name: 'telemetry', script: 'window.__telemetry = 2' },
+  ]
+
+  it('applies kiosk_open.inject in array order on the first load', async () => {
+    await manager.open(openParams({ inject: injections }))
+    const win = FakeWindow.all[0]
     win.emitLoaded()
-    expect(win.evals.filter(isPanelScript)).toHaveLength(2)
-
-    win.emitMonitorToggle() // off: remove script, no more sampling, state persisted
-    expect(store.loadMonitorVisible('wall-1')).toBe(false)
-    expect(win.evals.some(isRemoveScript)).toBe(true)
-    const updatesAtOff = win.evals.filter(isUpdateScript).length
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(win.evals.filter(isUpdateScript).length).toBe(updatesAtOff)
+    const cssIdx = win.evals.findIndex((s) => s.includes(injectionStyleId('badge')))
+    const scriptAIdx = win.evals.findIndex((s) => s.includes('window.__badge = 1'))
+    const scriptBIdx = win.evals.findIndex((s) => s.includes('window.__telemetry = 2'))
+    expect(cssIdx).toBeGreaterThanOrEqual(0)
+    expect(scriptAIdx).toBeGreaterThan(cssIdx)
+    expect(scriptBIdx).toBeGreaterThan(scriptAIdx)
+    // The 'load' event fires BEFORE the injections of that load run.
+    const loadEventIdx = win.evals.findIndex((s) => isKioskEventOfType(s, 'load'))
+    expect(loadEventIdx).toBeGreaterThanOrEqual(0)
+    expect(loadEventIdx).toBeLessThan(cssIdx)
+    expect(manager.status('wall-1').inject).toEqual(['badge', 'telemetry'])
   })
 
-  it('kiosk_monitor toggles the panel; unknown ids fail like kiosk_reload', async () => {
-    const store = tempStore()
-    manager = new KioskManager(createKioskWindowMock, () => 'en', store)
-    expect(manager.monitor('ghost', true)).toEqual({ success: false, summary: 'kiosk ghost is not open' })
-
-    await manager.open(openParams())
-    const win = FakeWindow.all[0]
-    win.emitDidNavigate(URL_A)
-    sampleHandler()
-    const r = manager.monitor('wall-1', true)
-    expect(r).toMatchObject({ success: true, monitorVisible: true, state: 'running' })
-    expect(win.evals.some(isPanelScript)).toBe(true)
-    expect(store.loadMonitorVisible('wall-1')).toBe(true)
-    manager.monitor('wall-1', false)
-    expect(store.loadMonitorVisible('wall-1')).toBe(false)
-    expect(win.evals.some(isRemoveScript)).toBe(true)
-  })
-
-  it('a remembered ON preference re-opens the panel across closes and restarts', async () => {
-    const store = tempStore()
-    store.saveMonitorVisible('wall-1', true)
-    manager = new KioskManager(createKioskWindowMock, () => 'en', store)
-    await manager.open(openParams())
-    const win = FakeWindow.all[0]
-    win.emitDidNavigate(URL_A)
-    sampleHandler()
-    win.emitLoaded() // armPageChrome injects the panel because the preference is ON
-    expect(win.evals.some(isPanelScript)).toBe(true)
-
-    // And a brand-new manager (app restart) reads the same preference.
-    manager.closeAll()
-    const manager2 = new KioskManager(createKioskWindowMock, () => 'en', store)
-    try {
-      await manager2.open(openParams())
-      FakeWindow.all[1].emitDidNavigate(URL_A)
-      FakeWindow.all[1].emitLoaded()
-      expect(FakeWindow.all[1].evals.some(isPanelScript)).toBe(true)
-    } finally {
-      manager2.closeAll()
-    }
-  })
-
-  it('a failed sample marks the panel stale; the next success clears it', async () => {
+  it('re-applies every injection on every load, including guard/manual reloads', async () => {
     vi.useFakeTimers()
-    const store = tempStore()
-    manager = new KioskManager(createKioskWindowMock, () => 'en', store)
+    await manager.open(openParams({ inject: injections }))
+    const win = FakeWindow.all[0]
+    win.emitLoaded()
+    const cssPerLoad = win.evals.filter((s) => s.includes(injectionStyleId('badge'))).length
+    win.emitLoaded() // a plain reload's did-finish-load
+    expect(win.evals.filter((s) => s.includes(injectionStyleId('badge'))).length).toBe(cssPerLoad * 2)
+
+    manager.reload('wall-1', 'manual') // guard reloads ride the same reloadNow path
+    win.emitLoaded()
+    expect(win.evals.filter((s) => s.includes(injectionStyleId('badge'))).length).toBe(cssPerLoad * 3)
+    // The reload reason reached the page through the event channel.
+    expect(win.evals.some((s) => isKioskEventOfType(s, 'reload') && s.includes('"manual"'))).toBe(true)
+  })
+
+  it('re-applies after a crash relaunch onto the fresh window', async () => {
+    vi.useFakeTimers()
+    await manager.open(openParams({ autoRelaunch: true, inject: injections }))
+    FakeWindow.all[0].destroy() // → restarting → relaunch backoff
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(createKioskWindowMock).toHaveBeenCalledTimes(2)
+    const relaunched = FakeWindow.all[1]
+    expect(manager.status('wall-1').state).toBe('running')
+    relaunched.emitLoaded()
+    expect(relaunched.evals.some((s) => s.includes(injectionStyleId('badge')))).toBe(true)
+    expect(relaunched.evals.some((s) => s.includes('window.__telemetry = 2'))).toBe(true)
+    // The load event + state event reached the fresh document too.
+    expect(relaunched.evals.some((s) => isKioskEventOfType(s, 'load'))).toBe(true)
+    expect(relaunched.evals.some((s) => isKioskEventOfType(s, 'state') && s.includes('"running"'))).toBe(true)
+  })
+
+  it('kiosk_open re-applies the injection set declaratively (replaces, in array order)', async () => {
+    await manager.open(openParams({ inject: injections }))
+    const win = FakeWindow.all[0]
+    win.emitLoaded()
+    await manager.open(openParams({ inject: [{ name: 'solo', css: '.solo{}', script: 'window.__solo = 3' }] }))
+    expect(manager.status('wall-1').inject).toEqual(['solo'])
+    win.emitLoaded() // the re-armed chrome applies the NEW set on the current document
+    expect(win.evals.some((s) => s.includes(injectionStyleId('badge')))).toBe(true) // from the first load
+    const lastLoadStart = win.evals.findIndex((s) => s.includes(injectionStyleId('solo')))
+    expect(lastLoadStart).toBeGreaterThan(0)
+    expect(win.evals.slice(lastLoadStart).some((s) => s.includes('window.__badge = 1'))).toBe(false)
+    expect(win.evals.slice(lastLoadStart).some((s) => s.includes('window.__solo = 3'))).toBe(true)
+  })
+
+  it('kiosk_inject adds or replaces one injection; replacements keep their position', async () => {
+    await manager.open(openParams({ inject: injections }))
+    const win = FakeWindow.all[0]
+    win.emitLoaded()
+
+    const added = manager.inject('wall-1', { name: 'late', css: '.late{}', script: '' })
+    expect(added.success).toBe(true)
+    expect(String(added.summary)).toContain('applied to the current page')
+    expect(manager.status('wall-1').inject).toEqual(['badge', 'telemetry', 'late'])
+    expect(win.evals.some((s) => s.includes(injectionStyleId('late')))).toBe(true)
+
+    // Replace an existing name: same registry position, new content pushed to the page.
+    const replaced = manager.inject('wall-1', { name: 'badge', css: '.badge-v2{}', script: 'window.__badge = 9' })
+    expect(replaced.success).toBe(true)
+    expect(manager.status('wall-1').inject).toEqual(['badge', 'telemetry', 'late'])
+    expect(win.evals.some((s) => s.includes(injectionStyleId('badge')) && s.includes('.badge-v2{}'))).toBe(true)
+    expect(win.evals.some((s) => s.includes('window.__badge = 9'))).toBe(true)
+
+    // The replaced item is part of the set that the next load applies.
+    const before = win.evals.filter((s) => s.includes('.badge-v2{}')).length
+    win.emitLoaded()
+    expect(win.evals.filter((s) => s.includes('.badge-v2{}')).length).toBe(before + 1)
+  })
+
+  it('kiosk_inject while the error page is up stores the injection without touching it', async () => {
     await manager.open(openParams())
     const win = FakeWindow.all[0]
-    win.emitDidNavigate(URL_A)
-    win.emitMonitorToggle()
-    sampleHandler()
+    win.emitDidFailLoad('net::ERR_CONNECTION_REFUSED', -102) // error page shown
+    const evalsAtError = win.evals.length
+    const r = manager.inject('wall-1', { name: 'late', css: '.late{}', script: 'window.__late = 1' })
+    expect(r.success).toBe(true)
+    expect(String(r.summary)).toContain('stored')
+    expect(manager.status('wall-1').inject).toEqual(['late'])
+    // Nothing of the injection landed on the data: error page (shared shell chrome).
+    expect(win.evals.slice(evalsAtError).some((s) => s.includes('window.__late = 1'))).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(1_100)
-    expect(win.evals.filter(isUpdateScript)).toHaveLength(1)
-    // The renderer becomes unresponsive: the tick fails, the NEXT payload carries stale.
-    win.handler = () => { throw new Error('Execution context was destroyed') }
-    await vi.advanceTimersByTimeAsync(1_100)
+    // Recovery brings the injection to the real page: a retry (here via kiosk_reload on the
+    // error page) drops the error page, and the recovered load's chrome applies the set.
+    manager.reload('wall-1', 'retry now')
+    await flush()
+    expect(win.evals.slice(evalsAtError).some((s) => s.includes('window.__late = 1'))).toBe(true)
+  })
+
+  it('kiosk_remove_inject removes one injection (and its css on the live page)', async () => {
+    await manager.open(openParams({ inject: injections }))
+    const win = FakeWindow.all[0]
+    win.emitLoaded()
+
+    const missing = manager.removeInject('wall-1', 'ghost')
+    expect(missing.success).toBe(false)
+    expect(String(missing.summary)).toContain('no injection named ghost')
+
+    const removed = manager.removeInject('wall-1', 'badge')
+    expect(removed.success).toBe(true)
+    expect(manager.status('wall-1').inject).toEqual(['telemetry'])
+    // The style element is removed from the live document immediately (empty-css script).
+    const lastBadgeEval = [...win.evals].reverse().find((s) => s.includes(injectionStyleId('badge')))
+    expect(lastBadgeEval).toContain('el.remove()')
+
+    // The next load no longer applies the removed injection.
+    const before = win.evals.length
+    win.emitLoaded()
+    expect(win.evals.slice(before).some((s) => s.includes('window.__badge = 1'))).toBe(false)
+    expect(win.evals.slice(before).some((s) => s.includes('window.__telemetry = 2'))).toBe(true)
+  })
+
+  it('injection ops fail cleanly for unknown kiosks', async () => {
+    expect(manager.inject('ghost', { name: 'x', css: '.x{}', script: '' }).success).toBe(false)
+    expect(manager.removeInject('ghost', 'x').success).toBe(false)
+    expect(manager.status('ghost').inject).toEqual([])
+  })
+})
+
+// ── generic base: kiosk_eval ─────────────────────────────────────────────────────────
+
+describe('kiosk_eval op', () => {
+  it('returns the JSON-serialisable result of the page script', async () => {
+    await manager.open(openParams())
+    const win = FakeWindow.all[0]
     win.handler = (script) => {
-      if (script.includes('performance.memory')) return { heap: 1024, nodes: 2, href: win.currentUrl }
-      if (isUpdateScript(script)) return { heap: 1024, nodes: 2 }
+      if (script === 'PROBE-OBJECT') return { a: 1, nested: { b: 'two', nil: null } }
+      if (script === 'PROBE-UNDEFINED') return undefined
+      if (script === 'PROBE-NULL') return null
+      if (script === 'PROBE-42') return 42
       return null
     }
-    await vi.advanceTimersByTimeAsync(1_100)
-    const recovered = win.evals.filter(isUpdateScript)
-    expect(recovered).toHaveLength(3)
-    expect(recovered[2]).toContain('"stale":true') // rendered once after the gap…
-    await vi.advanceTimersByTimeAsync(1_100)
-    const cleared = win.evals.filter(isUpdateScript)
-    expect(cleared[cleared.length - 1]).toContain('"stale":false') // …then fresh values win
+    const objectCase = await manager.evalOp('wall-1', 'PROBE-OBJECT', 5_000)
+    expect(objectCase.success).toBe(true)
+    expect(objectCase.value).toEqual({ a: 1, nested: { b: 'two', nil: null } })
+    expect(objectCase.summary).toContain('evaluated')
+
+    expect((await manager.evalOp('wall-1', 'PROBE-UNDEFINED', 5_000)).value).toBeNull()
+    expect((await manager.evalOp('wall-1', 'PROBE-NULL', 5_000)).value).toBeNull()
+    expect((await manager.evalOp('wall-1', 'PROBE-42', 5_000)).value).toBe(42)
+    // kiosk_eval runs in the page's main world as a user gesture (the lifecycle's own
+    // evaluate calls stay gesture-less).
+    const gestureOf = (script: string): boolean | undefined => {
+      const idx = win.evals.indexOf(script)
+      return win.gestureFlags[idx]
+    }
+    expect(gestureOf('PROBE-OBJECT')).toBe(true)
+    expect(gestureOf('PROBE-42')).toBe(true)
   })
 
-  it('omits the panel from the error page and brings it back after recovery', async () => {
+  it('reports page errors without echoing the script', async () => {
+    await manager.open(openParams())
+    const win = FakeWindow.all[0]
+    const SCRIPT = 'SENSITIVE-SCRIPT-TEXT'
+    win.handler = (script) => { if (script === SCRIPT) throw new Error('ReferenceError: x is not defined') }
+    const r = await manager.evalOp('wall-1', SCRIPT, 5_000)
+    expect(r.success).toBe(false)
+    expect(r.value).toBeNull()
+    expect(String(r.summary)).toContain('ReferenceError: x is not defined')
+    // The script text itself never comes back in ANY field of the answer.
+    expect(JSON.stringify(r)).not.toContain(SCRIPT)
+  })
+
+  it('fails scripts whose result is not JSON-serialisable', async () => {
+    await manager.open(openParams())
+    const win = FakeWindow.all[0]
+    win.handler = (script) => (script === 'PROBE-BIGINT' ? 1n : null)
+    const r = await manager.evalOp('wall-1', 'PROBE-BIGINT', 5_000)
+    expect(r.success).toBe(false)
+    expect(r.value).toBeNull()
+    expect(String(r.summary)).toContain('not JSON-serialisable')
+    expect(JSON.stringify(r)).not.toContain('PROBE-BIGINT')
+  })
+
+  it('times out at the clamped op timeout without pinning the queue', async () => {
     vi.useFakeTimers()
-    const store = tempStore()
-    manager = new KioskManager(createKioskWindowMock, () => 'en', store)
-    const reachable = { http: true }
+    await manager.open(openParams())
+    const win = FakeWindow.all[0]
+    win.handler = () => new Promise<void>(() => {}) // the page never answers
+    const pending = manager.evalOp('wall-1', 'SLOW-SCRIPT', 2_000)
+    await vi.advanceTimersByTimeAsync(2_001)
+    const r = await pending
+    expect(r.success).toBe(false)
+    expect(r.value).toBeNull()
+    expect(String(r.summary)).toContain('timed out after 2 s')
+    expect(JSON.stringify(r)).not.toContain('SLOW-SCRIPT')
+  })
+
+  it('fails for unknown kiosks (value null, snapshot shape)', async () => {
+    const r = await manager.evalOp('ghost', '1+1', 5_000)
+    expect(r.success).toBe(false)
+    expect(r.value).toBeNull()
+    expect(r.state).toBe('stopped')
+  })
+})
+
+// ── generic base: kiosk_navigate ─────────────────────────────────────────────────────
+
+describe('kiosk_navigate op', () => {
+  it('loads the new URL in the live window and makes it the configured target', async () => {
+    await manager.open(openParams())
+    const win = FakeWindow.all[0]
+    const r = await manager.navigate('wall-1', 'https://kiosk.example.com/board2')
+    expect(r.success).toBe(true)
+    expect(String(r.summary)).toBe('kiosk wall-1 navigated to https://kiosk.example.com/board2')
+    expect(win.loadCalls).toEqual([
+      'https://kiosk.example.com/board',
+      'https://kiosk.example.com/board2',
+    ])
+    expect(manager.status('wall-1')).toMatchObject({ state: 'running', url: 'https://kiosk.example.com/board2' })
+    // The switch is durable: a later guard reload re-commits the NEW target.
+    manager.reload('wall-1', 'manual')
+    win.emitDidNavigate('https://kiosk.example.com/board2')
+    expect(manager.status('wall-1').url).toBe('https://kiosk.example.com/board2')
+    // The navigation landed as a load: chrome (event + overlay + injections) re-armed.
+    expect(win.evals.some((s) => isKioskEventOfType(s, 'load'))).toBe(true)
+  })
+
+  it('navigating on the error page drops it and heads for the new URL', async () => {
+    await manager.open(openParams())
+    const win = FakeWindow.all[0]
+    win.emitDidFailLoad('net::ERR_CONNECTION_REFUSED', -102)
+    expect(manager.status('wall-1').state).toBe('restarting')
+    const r = await manager.navigate('wall-1', 'https://kiosk.example.com/recovered')
+    expect(r.success).toBe(true)
+    expect(win.loadCalls).toContain('https://kiosk.example.com/recovered')
+    expect(manager.status('wall-1')).toMatchObject({
+      state: 'running',
+      url: 'https://kiosk.example.com/recovered',
+      lastError: '',
+    })
+  })
+
+  it('reports a failed navigation honestly and keeps retrying the new URL', async () => {
+    vi.useFakeTimers()
+    const reachable = { http: false }
     createKioskWindowMock.mockImplementation(() => {
       const w = new FakeWindow()
       w.load = async (url: string) => {
@@ -1355,41 +1596,73 @@ describe('monitoring panel', () => {
           w.emitDidFailLoad('net::ERR_CONNECTION_REFUSED', -102)
           throw new Error('net::ERR_CONNECTION_REFUSED')
         }
+        w.currentUrl = url
       }
       return w
     })
     await manager.open(openParams())
     const win = FakeWindow.all[0]
-    win.emitDidNavigate(URL_A)
-    sampleHandler()
-    win.emitMonitorToggle()
-    expect(win.evals.some(isPanelScript)).toBe(true)
-
-    reachable.http = false
-    win.emitDidFailLoad('net::ERR_CONNECTION_REFUSED', -102)
+    const r = await manager.navigate('wall-1', 'https://down.example.com/x')
+    expect(r.success).toBe(true) // the kiosk is still up — it shows the error page and retries
+    expect(String(r.summary)).toContain('navigation failed')
     expect(manager.status('wall-1').state).toBe('restarting')
-    const panelEvalsAtFailure = win.evals.filter(isPanelScript).length
-    await vi.advanceTimersByTimeAsync(6_000)
-    // No panel (re-)injection and no sampling while the error page is up.
-    expect(win.evals.filter(isPanelScript)).toHaveLength(panelEvalsAtFailure)
-    expect(win.evals.slice().filter(isUpdateScript).length).toBe(0)
-
-    // Recovery re-arms the chrome: the panel returns with the dashboard (the retry path and
-    // the did-finish-load path both arm; the injection is idempotent per document).
-    reachable.http = true
-    await vi.advanceTimersByTimeAsync(10_000) // the next backoff retry succeeds
-    win.emitLoaded()
-    expect(win.evals.filter(isPanelScript).length).toBeGreaterThan(panelEvalsAtFailure)
+    // The retry loop aims at the new URL. (The failure after the earlier one backs off to
+    // 10s — the backoff never reset because no load succeeded in between.)
+    const before = win.loadCalls.filter((u) => !u.startsWith('data:')).length
+    await vi.advanceTimersByTimeAsync(10_000)
+    const targetCalls = win.loadCalls.filter((u) => !u.startsWith('data:'))
+    expect(targetCalls.length).toBe(before + 1)
+    expect(targetCalls[targetCalls.length - 1]).toBe('https://down.example.com/x')
   })
 
-  it('never samples while the panel has never been shown', async () => {
+  it('fails for unknown or window-less kiosks', async () => {
+    expect((await manager.navigate('ghost', 'https://kiosk.example.com/')).success).toBe(false)
+    await manager.open(openParams({ autoRelaunch: false }))
+    FakeWindow.all[0].destroy()
+    expect((await manager.navigate('wall-1', 'https://kiosk.example.com/')).success).toBe(false)
+  })
+})
+
+// ── status additions (generic base telemetry surface) ────────────────────────────────
+
+describe('kiosk_status additions', () => {
+  function sampleHandlerFor(win: FakeWindow, heapMb: number): void {
+    win.handler = (script) => script.includes('performance.memory')
+      ? { heap: heapMb * 1024 * 1024, nodes: 3, href: win.currentUrl }
+      : null
+  }
+
+  it('carries uptimeSeconds, lastReloadAt, sampledAt, permissions and inject names', async () => {
     vi.useFakeTimers()
-    await manager.open(openParams())
+    vi.setSystemTime(1_000_000)
+    await manager.open(openParams({ permissions: ['fullscreen'], inject: [{ name: 'badge', css: '.x{}', script: '' }] }))
     const win = FakeWindow.all[0]
-    win.emitDidNavigate(URL_A)
-    const evalsBaseline = win.evals.length
+    sampleHandlerFor(win, 5)
+    const before = manager.status('wall-1')
+    expect(before.uptimeSeconds).toBe(0)
+    expect(before.lastReloadAt).toBeNull()
+    expect(before.sampledAt).toBeNull()
+    expect(before.permissions).toEqual(['fullscreen'])
+    expect(before.inject).toEqual(['badge'])
+
+    // A guard tick samples the page → sampledAt lands; a reload → lastReloadAt lands.
     await vi.advanceTimersByTimeAsync(5_000)
-    // Only the guard's own samples ran (one per 5s interval), no 1 Hz update scripts.
-    expect(win.evals.slice(evalsBaseline).every((s) => !isUpdateScript(s))).toBe(true)
+    const sampled = manager.status('wall-1').sampledAt
+    expect(typeof sampled).toBe('number')
+    expect(sampled as number).toBeGreaterThanOrEqual(1_000_000)
+    manager.reload('wall-1', 'manual')
+    const reloadedAt = manager.status('wall-1').lastReloadAt
+    expect(typeof reloadedAt).toBe('number')
+    expect(reloadedAt as number).toBeGreaterThanOrEqual(1_000_000)
+
+    // Uptime counts from the kiosk_open, not from the reload.
+    vi.setSystemTime(1_000_000 + 65_000)
+    expect(manager.status('wall-1').uptimeSeconds).toBe(65)
+  })
+
+  it('reflects an empty permission allowlist (fullscreen denied) in the snapshot', async () => {
+    await manager.open(openParams({ permissions: [] }))
+    expect(manager.status('wall-1').permissions).toEqual([])
+    expect(createKioskWindowMock).toHaveBeenCalledWith('wall-1', false, [])
   })
 })

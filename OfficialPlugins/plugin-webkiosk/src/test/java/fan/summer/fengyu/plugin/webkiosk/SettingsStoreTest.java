@@ -25,13 +25,53 @@ class SettingsStoreTest {
         KioskSettings saved = KioskSettings.defaults()
                 .apply(new fan.summer.webkiosk.contract.WebKioskContract.SaveSettingsInput(
                         "https://dash.example.com/screen", 2048, 300_000, 120, 20, 90, false,
-                        true, "alice", "pw", false, "#u", "#p", "#s", "/login"));
+                        true, "alice", "pw", false, "#u", "#p", "#s", "/login",
+                        java.util.List.of(
+                                new fan.summer.webkiosk.contract.WebKioskContract.EnterStepInput(
+                                        "#nav", null, true),
+                                new fan.summer.webkiosk.contract.WebKioskContract.EnterStepInput(
+                                        "button.present", 800, null)),
+                        true, "present|bigscreen"));
 
         store.save(saved);
         KioskSettings loaded = store.load();
 
         assertEquals(saved, loaded);
         assertTrue(loaded.autoLogin().hasPassword());
+        assertEquals(2, loaded.enterSteps().size());
+        assertEquals(new KioskSettings.EnterStep("#nav", 500, true), loaded.enterSteps().get(0));
+        assertEquals(new KioskSettings.EnterStep("button.present", 800, false), loaded.enterSteps().get(1));
+        assertTrue(loaded.enterStepsEnabled());
+        assertEquals("present|bigscreen", loaded.enterDoneUrlPattern());
+    }
+
+    @Test
+    void enterStepsFromAnOlderFileFallBackToSafeValues() throws IOException {
+        // A file written before the auto-enter feature: no enterSteps/enterStepsEnabled/
+        // enterDoneUrlPattern members at all.
+        Path file = tmp.resolve("settings.json");
+        Files.writeString(file, "{\"url\":\"https://a.example/\",\"heapLimitMb\":2048,"
+                + "\"autoRelaunch\":true,\"autoLogin\":null}");
+
+        KioskSettings loaded = new SettingsStore(file).load();
+
+        assertEquals("https://a.example/", loaded.url());
+        assertEquals(java.util.List.of(), loaded.enterSteps());
+        assertFalse(loaded.enterStepsEnabled());
+        assertEquals("", loaded.enterDoneUrlPattern());
+
+        // A hand-edited file with half-written step rows normalizes instead of crashing.
+        Path half = tmp.resolve("half.json");
+        Files.writeString(half, "{\"url\":\"https://a.example/\",\"enterSteps\":["
+                + "null,"
+                + "{\"selector\":\"   \",\"waitMs\":100,\"required\":true},"
+                + "{\"waitMs\":10,\"required\":true},"
+                + "{\"selector\":\" #real \",\"waitMs\":9999999,\"required\":true}"
+                + "],\"enterStepsEnabled\":true}");
+
+        KioskSettings normalized = new SettingsStore(half).load();
+        assertEquals(1, normalized.enterSteps().size());
+        assertEquals(new KioskSettings.EnterStep("#real", 60_000, true), normalized.enterSteps().get(0));
     }
 
     @Test
@@ -94,7 +134,8 @@ class SettingsStoreTest {
         SettingsStore store = new SettingsStore(file);
         store.save(KioskSettings.defaults());
         KioskSettings changed = new KioskSettings("https://other.example/screen", 2048, 300_000,
-                120, 20, 90, false, KioskSettings.LoginSettings.DISABLED);
+                120, 20, 90, false, KioskSettings.LoginSettings.DISABLED,
+                java.util.List.of(new KioskSettings.EnterStep("#nav", 500, false)), false, "");
 
         store.save(changed);
 

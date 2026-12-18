@@ -152,6 +152,16 @@ describe('isWindowsPortable', () => {
 })
 
 describe('checkPortableUpdate', () => {
+  it('defaults the GitHub probe to the centralised repo (MuskStark/FengYu4.0)', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [] })) as unknown as typeof fetch
+    const { checkPortableUpdate } = await import('../src/updater/portable-updater')
+    await checkPortableUpdate(undefined, fakeFetch)
+    expect((fakeFetch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
+      'https://api.github.com/repos/MuskStark/FengYu4.0/releases?per_page=1',
+    )
+  })
+
   it('returns the portable zip asset when the latest release is newer', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const fakeRelease = {
@@ -169,7 +179,7 @@ describe('checkPortableUpdate', () => {
     })) as unknown as typeof fetch
 
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    const result = await checkPortableUpdate('MuskStark/FengYu', fakeFetch)
+    const result = await checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
 
     expect(result).not.toBeNull()
     expect(result!.version).toBe('4.0.0-beta.2')
@@ -190,7 +200,7 @@ describe('checkPortableUpdate', () => {
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    expect(await checkPortableUpdate('MuskStark/FengYu', fakeFetch)).toBeNull()
+    expect(await checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)).toBeNull()
     // restore for subsequent tests
     ;(app.getVersion as ReturnType<typeof vi.fn>).mockReturnValue('4.0.0-beta.1')
   })
@@ -205,14 +215,14 @@ describe('checkPortableUpdate', () => {
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    expect(await checkPortableUpdate('MuskStark/FengYu', fakeFetch)).toBeNull()
+    expect(await checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)).toBeNull()
   })
 
   it('throws when the GitHub API is not ok', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     const fakeFetch = vi.fn(async () => ({ ok: false, status: 403 })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    await expect(checkPortableUpdate('MuskStark/FengYu', fakeFetch)).rejects.toThrow(/HTTP 403/)
+    await expect(checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)).rejects.toThrow(/HTTP 403/)
   })
 
   it('accepts a single release object from FY-Proxy (intranet mirror) instead of a GitHub array', async () => {
@@ -229,7 +239,7 @@ describe('checkPortableUpdate', () => {
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => fakeRelease })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    const result = await checkPortableUpdate('MuskStark/FengYu', fakeFetch)
+    const result = await checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
 
     expect(result).not.toBeNull()
     expect(result!.version).toBe('4.0.0')
@@ -245,7 +255,7 @@ describe('checkPortableUpdate', () => {
     })) as unknown as typeof fetch
     try {
       const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-      await checkPortableUpdate('MuskStark/FengYu', fakeFetch)
+      await checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
       // Verify the URL used the store compat mirror (with trailing slash trimmed), not GitHub
       expect((fakeFetch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
         'http://10.0.0.5:8088/api/v1/compat/fengyu/fengyu-releases/api/releases/latest?channel=windows-portable',
@@ -270,7 +280,7 @@ describe('checkPortableUpdate', () => {
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => fakeRelease })) as unknown as typeof fetch
     try {
       const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-      await expect(checkPortableUpdate('MuskStark/FengYu', fakeFetch)).rejects.toThrow(/SHA-256 digest/)
+      await expect(checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)).rejects.toThrow(/SHA-256 digest/)
     } finally {
       delete process.env.FENGYU_UPDATE_API_BASE
     }
@@ -291,7 +301,7 @@ describe('checkPortableUpdate', () => {
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    await expect(checkPortableUpdate('MuskStark/FengYu', fakeFetch)).rejects.toThrow(
+    await expect(checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)).rejects.toThrow(
       /plain HTTP without a SHA-256 digest/,
     )
   })
@@ -307,7 +317,7 @@ describe('checkPortableUpdate', () => {
     }
     const fakeFetch = vi.fn(async () => ({ ok: true, json: async () => [fakeRelease] })) as unknown as typeof fetch
     const { checkPortableUpdate } = await import('../src/updater/portable-updater')
-    const result = await checkPortableUpdate('MuskStark/FengYu', fakeFetch)
+    const result = await checkPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
     expect(result).not.toBeNull()
     expect(result!.sha256).toBeNull()
   })

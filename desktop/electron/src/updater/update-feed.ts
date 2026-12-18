@@ -101,7 +101,7 @@ export function isDebPackage(resourcesPath = process.resourcesPath): boolean {
  * What `configureUpdateFeed` decided the updater should use (P1-3):
  *  - `default`          — no store channel configured; keep electron-updater's default
  *                         GitHub provider (app-update.yml → latest.yml / latest-mac.yml /
- *                         latest-linux.yml from the MuskStark/FengYu releases).
+ *                         latest-linux.yml from the GITHUB_REPO releases).
  *  - `store`            — the store channel serves this package; a variant-specific generic
  *                         feed was configured and `feedUrl` returned.
  *  - `github-fallback`  — the store channel is configured but does not serve this package
@@ -120,8 +120,16 @@ export type UpdateFeedOutcome =
   | { kind: 'github-fallback'; notice: string }
   | { kind: 'unsupported'; reason: string }
 
+/**
+ * The ONE GitHub repo every release URL / asset probe targets (the electron-builder
+ * `publish` blocks in electron-builder*.yml upload here). Centralised so the update-feed
+ * fallback, the portable updaters and the manual-download page can never drift apart.
+ */
+export const GITHUB_REPO = { owner: 'MuskStark', repo: 'FengYu4.0' } as const
+/** `owner/repo` form of {@link GITHUB_REPO}, for API URLs and release-note links. */
+export const GITHUB_OWNER_REPO = `${GITHUB_REPO.owner}/${GITHUB_REPO.repo}`
 /** The GitHub releases page — manual-download target whenever no safe auto-update feed exists. */
-export const GITHUB_RELEASES_URL = 'https://github.com/MuskStark/FengYu/releases'
+export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_OWNER_REPO}/releases`
 
 /**
  * Decide which update feed the current package + channel combination can use, and configure

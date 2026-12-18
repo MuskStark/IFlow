@@ -162,7 +162,17 @@ yarn run dev  # IDE 后端运行于 :24056 时启动，并观察激活状态下�
 
 Windows 的**便携版**是解压即用的 ZIP（解压后直接运行 `Infinia.exe`）——无需安装，启动时也无需自解压。带 JRE 的变体在 `<resources>/jre/` 下内嵌一个 **jlink 最小化的** JRE（由 CI 从 JDK 21 通过 `jdeps` + `jlink --strip-debug` 生成）。Alpha 构建为**未签名**。
 
-另有仅 Linux 的 **UOS（统信）变体**，产物为 `Infinia-UOS-<ver>-linux-x64.AppImage` + `.deb`（`desktop/electron/electron-builder.uos.yml`，基于 JRE、自包含）。它的启动入口在**真实命令行**上以 `--no-sandbox` 启动 Electron（`linux.executableArgs` 把该开关写入 deb 的 `/usr/share/applications/infinia-uos.desktop` 菜单快捷方式以及 AppImage 内嵌的 desktop 文件）——UOS 上 Chromium 依据进程 argv 决定沙箱行为，仅靠 JS 内添加开关并不可靠。deb 升级会覆盖旧版安装的无参数菜单快捷方式，postinst（`scripts/uos-deb-postinstall.sh`）刷新 desktop 数据库使菜单立即生效、无需重新登录。该变体同时把 `fengyu.uos: true` 烙入包元数据；主进程（`src/desktop/uos.ts`）检测到该标志即追加进程内 `appendSwitch` 兜底（覆盖绕过 desktop 文件的直接启动），并把工作目录重定向到用户主目录——UOS 非 root 环境严禁启动任何 OS 级沙箱，且从菜单启动时初始工作目录不可写。渲染进程自身的加固（`webPreferences.sandbox`、contextIsolation）不受影响。
+另有仅 Linux 的 **UOS（统信）变体**，产物为 `iFlow-UOS-<ver>-linux-x64.AppImage` + `.deb`（`desktop/electron/electron-builder.uos.yml`，基于 JRE、自包含）。它的启动入口在**真实命令行**上以 `--no-sandbox` 启动 Electron（`linux.executableArgs` 把该开关写入 deb 的 `/usr/share/applications/fengyu-desktop.desktop` 菜单快捷方式——以可执行文件 `fengyu-desktop` 命名——以及 AppImage 内嵌的 desktop 文件）——UOS 上 Chromium 依据进程 argv 决定沙箱行为，仅靠 JS 内添加开关并不可靠。deb 升级会覆盖旧版安装的无参数菜单快捷方式，postinst（`scripts/uos-deb-postinstall.sh`）刷新 desktop 数据库使菜单立即生效、无需重新登录。该变体同时把 `fengyu.uos: true` 烙入包元数据；主进程（`src/desktop/uos.ts`）检测到该标志即追加进程内 `appendSwitch` 兜底（覆盖绕过 desktop 文件的直接启动），并把工作目录重定向到用户主目录——UOS 非 root 环境严禁启动任何 OS 级沙箱，且从菜单启动时初始工作目录不可写。渲染进程自身的加固（`webPreferences.sandbox`、contextIsolation）不受影响。
+
+### UOS 便携版 — 用户级安装与应用内自更新（无需 root）
+
+除 AppImage 与 deb 外，CI 还构建第三种 UOS 产物：`iFlow-UOS-<ver>-linux-x64-portable.zip` ——解包后的 Electron 目录树（`fengyu-desktop`、含后端 JAR、插件与 jlink JRE 的 `resources/…`）置于压缩包根目录，并附带 `install.sh`。它由一次专门的 `dir` 目标打包过程产出（`FENGYU_LINUX_PORTABLE_ZIP=1` 经 `scripts/after-pack.cjs` 为该目录树打标记，`scripts/package-uos-portable.sh` 以保留可执行位的方式压缩，并用 `unzip -Z` 在最终压缩包内断言权限位）。该过程写入独立输出目录（`dist-electron-uos-portable`），不影响 AppImage/deb 产物。手动触发的 `uos-x64-build.yml` 工作流与发布工作流均会构建它；随发布上传正是让应用内更新器日后能找到该包的前提。
+
+**安装**（无需 root、不写 `/opt`）：在压缩包旁执行 `bash install.sh`。安装器会先对照随产物发布的 `.sha256` 校验 zip（强制；`--skip-verify` 为需显式声明的例外并给出醒目警告），随后解压到目标旁，做完整性检查并修正权限（`fengyu-desktop`、`resources/jre/bin/*`、`install.sh` 为 0755；`chrome-sandbox` 保持非 setuid——所有 UOS 启动入口都以 `--no-sandbox` 运行），再把目录树原子换入目标位置（默认 `$HOME/iFlow`；可用 `--dir` 修改），保留一份 `iFlow.previous-<时间戳>` 回滚副本，并为**当前用户**注册菜单项（`$XDG_DATA_HOME/applications/iflow-uos.desktop`，`Name=iFlow` / `Name[zh_CN]=智流平台`，`Exec="…" --no-sandbox %U`，图标位于 `~/.local/share/icons/hicolor/256x256/apps/`）。安装器绝不写 `/usr` 或 `/opt`，绝不触碰 `~/.fengyu`（用户数据在各安装形态间共享，无需迁移）；若检测到旧的 deb 系统安装，仅作提示（可用 `sudo dpkg -r fengyu-desktop` 移除），不会代为删除。对同一目标重复执行即为原地升级。
+
+**自更新**：便携目录树带有 `resources/fengyu-linux-portable` 标记（`src/updater/linux-portable-updater.ts`）；判定条件为 Linux + 已打包 + 标记存在，且显式排除 AppImage（设置了 `APPIMAGE`）与 deb（存在 `package-type` 文件）。此类构建绕过 electron-updater——`dir` 构建没有 `app-update.yml`，且共享 GitHub/JRE 规则会将其判为不受支持。渲染进程驱动的更新管线改为探测 store 兼容接口（`channel=uos-portable`）或 `MuskStark/FengYu4.0` 的 GitHub release，寻找 `iFlow-UOS-<ver>-linux-x64-portable.zip`，经原生对话框确认后下载（512 MB 上限），并在可执行文件旁部署一个分离的 POSIX 替换脚本。该脚本等待应用 PID 退出（有界，超时后 SIGTERM/SIGKILL），清扫可执行路径位于应用目录内的进程（后端 JVM 与插件 worker JVM 运行于 `resources/jre`），按同样方式换入目录并保留一份回滚副本，失败时还原旧目录树并重新启动，最后以继承会话环境的分离方式重启 `fengyu-desktop --no-sandbox`。每个步骤都写入 `~/.fengyu/logs/update.log`。除非设置 `FENGYU_ALLOW_VERSION_DOWNGRADE=1`，否则拒绝降级。
+
+**完整性策略 —— 对未签名门槛的一次刻意例外**：UOS 构建烙定 `signedRelease: false`，通常只允许打开下载页手动更新。Linux 便携路径是唯一例外（见 `src/ipc/update.ts`）：在部署或应用任何内容之前，它**拒绝**没有可验证 SHA-256 的包——来源为 store 接口的 `digest` 字段，或 GitHub 兜底路径下 release 发布的 `SHA256SUMS.txt`。其余所有未签名路径保持仅手动下载的行为。
 
 ## 下一步
 

@@ -3,6 +3,7 @@ import { app, dialog, shell } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isWindowsPortable } from './portable-updater'
+import { isLinuxPortable } from './linux-portable-updater'
 import { configureUpdateFeed, updateDownloadPageUrl, GITHUB_RELEASES_URL, type UpdateFeedOutcome } from './update-feed'
 import { markUpdateInstallRestart } from '../desktop/graceful-quit'
 
@@ -43,6 +44,16 @@ export async function checkForUpdates(): Promise<void> {
   // here so NsisUpdater never tries to run a non-existent installer.
   if (isWindowsPortable()) {
     console.log('[updater] Windows portable build detected; skipping electron-updater (no NSIS installer)')
+    return
+  }
+
+  // Linux/UOS portable tree: same story, and it must route BEFORE configureUpdateFeed — a
+  // portable build always bundles the JRE, so the feed decision would otherwise mark it
+  // `unsupported` and silently disable updates. Portable Linux DOES self-update, just not via
+  // electron-updater: the renderer-driven pipeline (ipc/update.ts → linux-portable-updater.ts)
+  // owns it, so the startup check only logs and stands down.
+  if (isLinuxPortable()) {
+    console.log('[updater] Linux portable build detected; skipping electron-updater (renderer-driven portable pipeline owns updates)')
     return
   }
 

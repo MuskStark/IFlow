@@ -237,19 +237,66 @@ installation and no startup-time self-extraction. The with-JRE variant bundles a
 JRE (generated in CI from JDK 21 via `jdeps` + `jlink --strip-debug`) under `<resources>/jre/`. Alpha
 builds are **unsigned**.
 
-A third, Linux-only **UOS (统信) variant** ships `Infinia-UOS-<ver>-linux-x64.AppImage` + `.deb`
+A third, Linux-only **UOS (统信) variant** ships `iFlow-UOS-<ver>-linux-x64.AppImage` + `.deb`
 (`desktop/electron/electron-builder.uos.yml`, JRE-based and self-contained). Its launch entries
 start Electron with `--no-sandbox` on the real command line (`linux.executableArgs` writes the
-switch into the deb's `/usr/share/applications/infinia-uos.desktop` menu shortcut and the
-AppImage's embedded desktop file) — a JS-added switch alone is unreliable on UOS, where Chromium
-reads sandbox decisions from the process argv. Upgrading the deb overwrites the arg-less menu
-shortcut installed by earlier builds, and a postinst (`scripts/uos-deb-postinstall.sh`) refreshes
-the desktop database so menus serve the new entry without a relogin. The build also bakes
-`fengyu.uos: true` into the package metadata; the main process (`src/desktop/uos.ts`) detects it
-and adds an in-process `appendSwitch` fallback (covers launches that bypass a desktop entry)
-plus the working directory re-anchored to the user's home — non-root UOS systems forbid every
-OS-level sandbox and a menu-launched app starts with an unwritable cwd. Renderer hardening
-(`webPreferences.sandbox`, `contextIsolation`) is unaffected.
+switch into the deb's `/usr/share/applications/fengyu-desktop.desktop` menu shortcut — named
+after the `fengyu-desktop` executable — and the AppImage's embedded desktop file) — a JS-added
+switch alone is unreliable on UOS, where Chromium reads sandbox decisions from the process argv.
+Upgrading the deb overwrites the arg-less menu shortcut installed by earlier builds, and a
+postinst (`scripts/uos-deb-postinstall.sh`) refreshes the desktop database so menus serve the new
+entry without a relogin. The build also bakes `fengyu.uos: true` into the package metadata; the
+main process (`src/desktop/uos.ts`) detects it and adds an in-process `appendSwitch` fallback
+(covers launches that bypass a desktop entry) plus the working directory re-anchored to the
+user's home — non-root UOS systems forbid every OS-level sandbox and a menu-launched app starts
+with an unwritable cwd. Renderer hardening (`webPreferences.sandbox`, `contextIsolation`) is
+unaffected.
+
+### UOS portable — user-directory install and self-update (no root)
+
+Besides the AppImage and the deb, CI builds a third UOS artifact:
+`iFlow-UOS-<ver>-linux-x64-portable.zip` — the unpacked Electron tree (`fengyu-desktop`,
+`resources/…` with the bundled JAR, plugins, and jlink JRE) zipped at the archive root, plus
+`install.sh`. It is produced by a dedicated `dir`-target packaging pass
+(`FENGYU_LINUX_PORTABLE_ZIP=1` marks the tree via `scripts/after-pack.cjs`, and
+`scripts/package-uos-portable.sh` zips it with executable bits preserved and asserts them inside
+the finished zip with `unzip -Z`). The pass writes to its own output dir
+(`dist-electron-uos-portable`) so the AppImage/deb artifacts are untouched. Both the manual
+`uos-x64-build.yml` workflow and the release workflow build it; publishing it on the release is
+what lets the in-app updater find it later.
+
+**Install** (no root, no `/opt`): run `bash install.sh` beside the archive. The installer
+verifies the zip against the published `.sha256` sidecar (mandatory; `--skip-verify` is the loud
+exception), extracts next to the target, sanity-checks the tree, fixes modes (`fengyu-desktop`,
+`resources/jre/bin/*`, `install.sh` 0755; `chrome-sandbox` left non-setuid — every UOS launch
+runs `--no-sandbox`), swaps the tree into the target (default `$HOME/iFlow`; `--dir` to change)
+keeping one `iFlow.previous-<timestamp>` rollback copy, and registers a **per-user** menu entry
+(`$XDG_DATA_HOME/applications/iflow-uos.desktop`, `Name=iFlow` / `Name[zh_CN]=智流平台`,
+`Exec="…" --no-sandbox %U`, icon under `~/.local/share/icons/hicolor/256x256/apps/`). It never
+writes under `/usr` or `/opt`, never touches `~/.fengyu` (user data is shared across install
+forms — nothing to migrate), and an existing deb install is only *reported* (removable with
+`sudo dpkg -r fengyu-desktop`). Re-running the installer upgrades in place.
+
+**Self-update**: the portable tree carries a `resources/fengyu-linux-portable` marker
+(`src/updater/linux-portable-updater.ts`); it is Linux + packaged + marker, and explicitly NOT an
+AppImage (`APPIMAGE` set) or a deb (`package-type` file). electron-updater is bypassed for it —
+a `dir` build has no `app-update.yml`, and the shared-GitHub/JRE rule would mark it unsupported.
+The renderer-driven pipeline instead probes the store-compat feed (`channel=uos-portable`) or
+the GitHub release of `MuskStark/FengYu4.0` for `iFlow-UOS-<ver>-linux-x64-portable.zip`,
+downloads it (512 MB cap) after a native consent dialog, and arms a detached POSIX replace
+script beside the executable. The script waits for the app PID to exit (bounded, then
+SIGTERM/SIGKILL), sweeps processes whose `/proc/<pid>/exe` lives under the app dir (the backend
+JVM and plugin worker JVMs run from `resources/jre`), swaps directories with one rollback copy,
+restores the previous tree and relaunches it on failure, and relaunches
+`fengyu-desktop --no-sandbox` detached with the session environment intact. Every step logs to
+`~/.fengyu/logs/update.log`. Downgrades are refused unless `FENGYU_ALLOW_VERSION_DOWNGRADE=1`.
+
+**Integrity policy — a deliberate exception to the unsigned gate:** UOS builds are baked
+`signedRelease: false`, which normally restricts updates to opening the downloads page. The
+Linux portable path is the one exception (see `src/ipc/update.ts`): it *refuses* any package
+without a verifiable SHA-256 — the store feed's `digest` field, or the release's published
+`SHA256SUMS.txt` on the GitHub fallback — before anything is armed or applied. Every other
+unsigned path keeps the manual-download-only behavior.
 
 ## Next steps
 

@@ -4,10 +4,14 @@ import { readFileSync } from 'node:fs'
 import { validateManifestObject } from '../toolchain/cli/src/manifest.mjs'
 
 const workflow = readFileSync(new URL('../.github/workflows/fengyu-release.yml', import.meta.url), 'utf8')
+const uosWorkflow = readFileSync(new URL('../.github/workflows/uos-x64-build.yml', import.meta.url), 'utf8')
 const builderConfig = readFileSync(new URL('../desktop/electron/electron-builder.yml', import.meta.url), 'utf8')
 const jreBuilderConfig = readFileSync(new URL('../desktop/electron/electron-builder.jre.yml', import.meta.url), 'utf8')
 const uosBuilderConfig = readFileSync(new URL('../desktop/electron/electron-builder.uos.yml', import.meta.url), 'utf8')
 const uosDebPostInstall = readFileSync(new URL('../desktop/electron/scripts/uos-deb-postinstall.sh', import.meta.url), 'utf8')
+const afterPackScript = readFileSync(new URL('../desktop/electron/scripts/after-pack.cjs', import.meta.url), 'utf8')
+const packageUosPortable = readFileSync(new URL('../desktop/electron/scripts/package-uos-portable.sh', import.meta.url), 'utf8')
+const installSh = readFileSync(new URL('../desktop/electron/scripts/install.sh', import.meta.url), 'utf8')
 const rootPom = readFileSync(new URL('../pom.xml', import.meta.url), 'utf8')
 const mavenConfig = readFileSync(new URL('../.mvn/maven.config', import.meta.url), 'utf8')
 const desktopJob = workflow.slice(
@@ -168,7 +172,7 @@ test('UOS launch entries pass --no-sandbox on the real Electron argv and overwri
   // The JS-side appendSwitch alone proved unreliable on UOS (Chromium reads sandbox decisions
   // from the process argv before the JS-added switch applies), so the packaged launch entries
   // must carry the switch themselves: linux.executableArgs lands it verbatim in the deb's
-  // /usr/share/applications/infinia-uos.desktop Exec line and pins the AppImage desktop entry.
+  // /usr/share/applications/fengyu-desktop.desktop Exec line and pins the AppImage desktop entry.
   assert.match(uosBuilderConfig, /linux:[\s\S]*?executableArgs:\s*\n\s*-\s+--no-sandbox/)
   // A deb upgrade dpkg-overwrites the arg-less shortcut earlier builds installed (same desktop
   // file name); the postinst refreshes the desktop database so menus serve the new entry at
@@ -187,9 +191,132 @@ test('desktop job builds the UOS variant on Linux after the jlink JRE exists', (
   assert.match(desktopJob, /desktop\/dist-electron-uos\/\*\*/)
 })
 
-test('release body documents the UOS no-sandbox artifacts', () => {
+test('UOS portable pass builds a separate dir target marked by FENGYU_LINUX_PORTABLE_ZIP', () => {
+  // Both CI entry points (the manual UOS build and the release desktop job) must produce the
+  // user-directory portable zip the same way: a `dir` pass into a SEPARATE output dir so the
+  // AppImage/deb artifacts are untouched, with FENGYU_LINUX_PORTABLE_ZIP=1 so after-pack.cjs
+  // marks ONLY that tree (the marker is the in-app updater's portable detection). The env var
+  // and the dir invocation must sit in the SAME step (bounded match) — a marker that leaks
+  // into the AppImage/deb pass would put the portable marker into root-owned packages.
+  for (const [name, text] of [['uos-x64-build.yml', uosWorkflow], ['fengyu-release.yml desktop job', desktopJob]]) {
+    assert.match(
+      text,
+      /FENGYU_LINUX_PORTABLE_ZIP: '1'[\s\S]{0,300}?electron-builder --linux dir[^\n]*--config electron-builder\.uos\.yml --config\.directories\.output=\.\.\/dist-electron-uos-portable/,
+      `${name} must build the portable tree with the dir target into the dedicated output dir, marker set in the same step`,
+    )
+    assert.match(text, /package-uos-portable\.sh/, `${name} must assemble the zip via package-uos-portable.sh`)
+  }
+  // The release job must upload the portable output dir or the zip never reaches the release
+  // (and the in-app updater's GitHub fallback loses its package asset and every digest source:
+  // the .zip.sha256 sidecar and the install.sh documented manual install live in that dir).
+  assert.match(desktopJob, /desktop\/dist-electron-uos-portable\/\*\*/)
+  // Ordering: the portable pass needs the staged JRE + the UOS bundle inputs.
+  const jlink = desktopJob.indexOf('- name: Generate jlink JRE')
+  const portable = desktopJob.indexOf('- name: Build Electron bundle (UOS portable)')
+  assert.notEqual(portable, -1, 'release desktop job must build the UOS portable pass')
+  assert.ok(jlink < portable, 'the UOS portable pass needs the jlink JRE staged at resources/jre')
+  const uosDebPass = desktopJob.indexOf('- name: Build Electron bundle (UOS)')
+  assert.ok(uosDebPass < portable, 'the portable pass follows the AppImage/deb pass')
+})
+
+test('after-pack.cjs writes each portable marker only in its dedicated pass', () => {
+  // Windows: FENGYU_WINDOWS_PORTABLE_ZIP=1 → resources/fengyu-portable-zip (ZIP pass only;
+  // NSIS passes must strip a stale marker). Linux: FENGYU_LINUX_PORTABLE_ZIP=1 →
+  // resources/fengyu-linux-portable (dir/zip pass only; the deb pass must not carry it).
+  assert.match(afterPackScript, /PORTABLE_MARKER = 'fengyu-portable-zip'/)
+  assert.match(afterPackScript, /LINUX_PORTABLE_MARKER = 'fengyu-linux-portable'/)
+  assert.match(afterPackScript, /FENGYU_WINDOWS_PORTABLE_ZIP === '1'/)
+  assert.match(afterPackScript, /FENGYU_LINUX_PORTABLE_ZIP === '1'/)
+  assert.match(afterPackScript, /electronPlatformName === 'linux'/)
+})
+
+test('UOS portable zip assembly preserves executable bits and verifies them inside the archive', () => {
+  // The portable tree must stay runnable after unzip: zip -y stores modes/symlinks, and the
+  // assembly script asserts 0755 INSIDE the finished zip (unzip -Z zipinfo mode) for the
+  // three entries a user launch or the in-app replace script depends on. chrome-sandbox must
+  // NOT be setuid (every UOS launch entry runs --no-sandbox; non-root UOS forbids SUID).
+  assert.match(packageUosPortable, /zip -y -q -r/)
+  assert.match(packageUosPortable, /chmod 0755 "\$TREE\/install\.sh" "\$TREE\/fengyu-desktop"/)
+  assert.match(packageUosPortable, /chmod 0755 "\$TREE\/chrome-sandbox"/)
+  assert.match(packageUosPortable, /resources\/jre\/bin\/\*/)
+  assert.match(packageUosPortable, /unzip -Z "\$OUT_DIR\/\$ZIP_NAME" "\$member"/)
+  assert.match(packageUosPortable, /grep -q '\^-rwxr-xr-x'/)
+  // The artifact name states the arch it was built for (uname -m, or the test/CI override):
+  // x64 and arm64 builds must never collect under one arch-blind name.
+  assert.match(packageUosPortable, /ARCH_TAG="\$\{IFLOW_PORTABLE_ARCH:-\}"/)
+  assert.match(packageUosPortable, /ZIP_NAME="iFlow-UOS-\$\{VERSION\}-linux-\$\{ARCH_TAG\}-portable\.zip"/)
+  assert.match(packageUosPortable, /sha256sum "\$ZIP_NAME" > "\$ZIP_NAME\.sha256"/)
+  assert.match(packageUosPortable, /cp "\$SCRIPT_DIR\/install\.sh" "\$TREE\/install\.sh"/)
+})
+
+test('the UOS portable installer ships in the CI artifact and verifies before it installs', () => {
+  // uos-x64-build.yml uploads the zip, its .sha256 sidecar, and a standalone install.sh;
+  // SHA256SUMS.txt is regenerated from everything in out/ (so the sidecar is covered twice).
+  // The globs carry the built arch (linux-${ARCH}) — an arm64 run must collect its arm64 zip.
+  assert.match(uosWorkflow, /cp desktop\/dist-electron-uos-portable\/iFlow-UOS-\*-linux-\$\{ARCH\}-portable\.zip out\//)
+  assert.match(uosWorkflow, /cp desktop\/dist-electron-uos-portable\/iFlow-UOS-\*-linux-\$\{ARCH\}-portable\.zip\.sha256 out\//)
+  assert.match(uosWorkflow, /cp desktop\/electron\/scripts\/install\.sh out\/install\.sh/)
+  assert.match(uosWorkflow, /sha256sum \* > SHA256SUMS\.txt/)
+  // The zip's root carries the same installer (the archive is self-contained).
+  assert.match(packageUosPortable, /cp "\$SCRIPT_DIR\/install\.sh" "\$TREE\/install\.sh"/)
+})
+
+test('the release publishes what the installer and the portable updater consume', () => {
+  // The release job must collect the portable zip's .sha256 sidecar and the standalone
+  // install.sh (the body documents "unzip beside the archive, then run bash install.sh", and
+  // install.sh refuses to run without the sidecar) — plus publish the digest list under
+  // SHA256SUMS.txt, the exact asset name the portable updater's GitHub fallback probes
+  // (checksums.txt stays too: it carries the Ed25519 signature surface).
+  assert.match(desktopJob, /cp scripts\/install\.sh \.\.\/dist-electron-uos-portable\/install\.sh/)
+  assert.match(releaseJob, /-name '\*\.zip\.sha256'/)
+  assert.match(releaseJob, /-name 'install\.sh'/)
+  assert.match(releaseJob, /cp release-files\/checksums\.txt release-files\/SHA256SUMS\.txt/)
+})
+
+test('install.sh is a no-root per-user installer whose launch entry pins --no-sandbox', () => {
+  // Per-user desktop integration: the menu entry must carry --no-sandbox on the REAL Exec line
+  // (the primary no-sandbox mechanism on UOS), name the app for zh_CN, match the StartupWMClass
+  // of the Electron window, and live under the user's XDG data home — never /usr or /opt.
+  assert.match(installSh, /Exec="\$TARGET\/fengyu-desktop" --no-sandbox %U/)
+  assert.match(installSh, /Name\[zh_CN\]=智流平台/)
+  assert.match(installSh, /StartupWMClass=fengyu-desktop/)
+  assert.match(installSh, /Categories=Utility;/)
+  assert.match(installSh, /applications\/iflow-uos\.desktop/)
+  assert.match(installSh, /update-desktop-database/)
+  assert.doesNotMatch(installSh, />\s*\/usr\/|>\s*\/opt\/|mkdir -p \/usr|mkdir -p \/opt/)
+  // Root refusal + the mandatory checksum gate + the test overrides must all be present.
+  assert.match(installSh, /refusing to run as root/)
+  assert.match(installSh, /--allow-root/)
+  assert.match(installSh, /refusing to install an unverified package/)
+  assert.match(installSh, /--skip-verify/)
+  assert.match(installSh, /IFLOW_HOME/)
+  assert.match(installSh, /IFLOW_XDG_DATA_HOME/)
+  assert.match(installSh, /IFLOW_XDG_DATA_DIRS_CACHE/)
+  assert.match(installSh, /IFLOW_NO_DPKG/)
+  assert.match(installSh, /IFLOW_DPKG_QUERY/)
+  assert.match(installSh, /IFLOW_DEB_ROOT/)
+  assert.match(installSh, /IFLOW_FAKE_UID/)
+  assert.match(installSh, /IFLOW_INSTALL_ALLOW_ANY_OS/)
+  // Target guards: a system-dir denylist applies ALWAYS, and a target outside the home dir
+  // needs an explicit --allow-system-dir (upgrades/uninstall rm -rf the target).
+  assert.match(installSh, /--allow-system-dir/)
+  assert.match(installSh, /refusing a system directory target/)
+  assert.match(installSh, /outside the home directory/)
+  // Arch honesty: the installer accepts only the archive arch matching the machine
+  // (x86-64 → linux-x64, aarch64 → linux-arm64) and locates zips arch-agnostically.
+  assert.match(installSh, /iFlow-UOS-\*-linux-\*-portable\.zip/)
+  assert.match(installSh, /archive arch mismatch/)
+  // Rollback contract: keep exactly one previous copy, uninstall keeps ~/.fengyu.
+  assert.match(installSh, /\.previous-/)
+  assert.match(installSh, /\.fengyu was left untouched|\.fengyu 中的用户数据未被删除/)
+})
+
+test('release body documents the UOS no-sandbox artifacts and the portable no-root install', () => {
   assert.match(workflow, /iFlow-UOS-\*-linux-x64\.AppImage/)
   assert.match(workflow, /no-sandbox/)
+  assert.match(workflow, /iFlow-UOS-\*-linux-x64-portable\.zip/)
+  assert.match(workflow, /install\.sh/)
+  assert.match(workflow, /no-root/)
 })
 
 test('pre-release copy applies to RCs without mislabeling them as Alpha', () => {

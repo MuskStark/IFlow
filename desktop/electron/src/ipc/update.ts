@@ -9,7 +9,14 @@ import {
   releasePortableUpdate,
   preCopyPortable,
 } from '../updater/portable-updater'
-import { configureUpdateFeed, updateApiBase, updateDownloadPageUrl, validateUpdateApiBase, GITHUB_RELEASES_URL, type UpdateFeedOutcome } from '../updater/update-feed'
+import {
+  isLinuxPortable,
+  checkLinuxPortableUpdate,
+  downloadAndExtractLinuxPortable,
+  armLinuxPortableUpdate,
+  releaseLinuxPortableUpdate,
+} from '../updater/linux-portable-updater'
+import { configureUpdateFeed, updateApiBase, updateDownloadPageUrl, validateUpdateApiBase, GITHUB_RELEASES_URL, GITHUB_OWNER_REPO, type UpdateFeedOutcome } from '../updater/update-feed'
 import { readSignedReleaseFlag } from '../updater/auto-updater'
 import { logUpdate } from '../updater/update-log'
 import { markUpdateInstallRestart } from '../desktop/graceful-quit'
@@ -83,6 +90,22 @@ export function registerUpdateIpc(waitForChannel: () => Promise<void> = () => Pr
   // behavior; this is the renderer's "is there something new?" probe for the About page.
   ipcMain.handle('update:check', async (): Promise<UpdateCheckPayload> => {
     await waitForChannel()
+    // Linux/UOS portable tree: electron-updater has no app-update.yml for a dir-target build
+    // and the JRE rule would mark it unsupported — the portable pipeline owns updates instead.
+    if (isLinuxPortable()) {
+      try {
+        const info = await checkLinuxPortableUpdate()
+        return {
+          updateAvailable: !!info,
+          version: info?.version ?? null,
+          releaseUrl: info?.releaseUrl ?? releasePageUrl(),
+        }
+      } catch (err) {
+        console.error('[updater] linux portable update:check failed:', err)
+        logUpdate(`[check] linux portable update check FAILED: ${err instanceof Error ? err.message : String(err)}`)
+        throw err
+      }
+    }
     // Windows portable zip: electron-updater can't handle it; use the custom portable pipeline.
     if (isWindowsPortable()) {
       try {
@@ -148,6 +171,18 @@ export function registerUpdateIpc(waitForChannel: () => Promise<void> = () => Pr
 }
 
 async function downloadAndInstall(): Promise<UpdateInstallResult> {
+  // DELIBERATE EXCEPTION to the P0-9 unsigned-build gate — Linux/UOS portable ONLY. UOS builds
+  // are baked `fengyu.signedRelease: false`, and without this exception they could never
+  // self-update. The exception is justified by a stricter integrity rule than P0-9's default:
+  // linux-portable-updater.ts REFUSES any package without a verifiable SHA-256 digest (store
+  // `digest` field or the release's published SHA256SUMS.txt) BEFORE anything is armed or
+  // applied, so the bytes are verified end-to-end against the digest CI computed from the
+  // exact artifact. Every other unsigned path (electron-updater feeds, Windows portable, macOS)
+  // keeps the manual-download-only gate below.
+  if (isLinuxPortable()) {
+    return installLinuxPortable()
+  }
+
   // P0-9 applies to EVERY native replacement path, including the custom Windows-portable
   // pipeline below. A feed digest or HTTPS transport proves integrity, not publisher identity;
   // an unsigned build must therefore only offer a manual download, before any feed lookup,
@@ -278,6 +313,65 @@ async function downloadAndInstall(): Promise<UpdateInstallResult> {
 }
 
 /**
+ * Linux/UOS portable install: download + extract + arm the detached sh replace script, then
+ * quit so it can take over. Mirrors the Windows portable choreography above, except POSIX
+ * needs no live pre-copy (no file locks — the swap is a directory rename) and the package
+ * digest is mandatory (see the exception note in downloadAndInstall).
+ */
+async function installLinuxPortable(): Promise<UpdateInstallResult> {
+  try {
+    logUpdate('[install] user requested install; resolving latest release')
+    const info = await checkLinuxPortableUpdate()
+    if (!info) {
+      logUpdate('[install] no portable update available on the feed; falling back to manual download')
+      return { action: 'manual', releaseUrl: releasePageUrl() }
+    }
+    if (!confirmNativeInstall(info.version, info.releaseName)) {
+      logUpdate(`[install] user DECLINED the install dialog for ${info.version}; falling back to manual download`)
+      return { action: 'manual', releaseUrl: info.releaseUrl }
+    }
+    logUpdate(`[install] consent given for ${info.version}; downloading ${info.zipUrl}`)
+    broadcast('update:state', { state: 'downloading' })
+    const progress = (percent: number) =>
+      broadcast('update:progress', { percent, transferred: 0, total: 0, bytesPerSecond: 0 })
+    const extractDir = await downloadAndExtractLinuxPortable(info, progress)
+    // Arm the replace script BEFORE anything else: from here on, even a crash or tray-quit
+    // mid-swap still completes the update (the script's go-wait self-heals after ~10 min).
+    armLinuxPortableUpdate(extractDir)
+    broadcast('update:state', { state: 'installing' })
+    releaseLinuxPortableUpdate()
+    // app.quit() triggers before-quit → the backend tree is force-killed (the graceful-quit
+    // handler skips its wait for update restarts via markUpdateInstallRestart) → the armed sh
+    // script waits for this PID to exit, sweeps JVMs still running from the app dir, swaps the
+    // directories, and relaunches fengyu-desktop --no-sandbox.
+    markUpdateInstallRestart()
+    // A renderer beforeunload (FlowBuilder's unsaved-changes guard) silently vetoes window
+    // close in Electron and ABORTS app.quit() — destroy() bypasses close/beforeunload entirely;
+    // backend teardown still runs via before-quit.
+    const windows = BrowserWindow.getAllWindows()
+    logUpdate(`[install] destroying ${windows.length} window(s) and quitting for the replace script`)
+    for (const win of windows) {
+      if (!win.isDestroyed()) win.destroy()
+    }
+    logUpdate('[install] windows destroyed; calling app.quit()')
+    app.quit()
+    // Backstop: if anything else still vetoes the quit, exit hard so the replace script is
+    // never left waiting on a live PID. before-quit has already force-killed the backend.
+    setTimeout(() => {
+      logUpdate('[install] quit did not complete within 10s — hard-exiting via app.exit(0)')
+      app.exit(0)
+    }, 10_000).unref()
+    logUpdate('[install] app.quit() issued; hard-exit backstop armed (10s)')
+    return { action: 'restarting' }
+  } catch (err) {
+    console.error('[updater] linux portable download-install failed:', err)
+    logUpdate(`[install] linux portable install FAILED: ${err instanceof Error ? err.message : String(err)}`)
+    broadcast('update:state', { state: 'error', message: String(err) })
+    return { action: 'manual', releaseUrl: releasePageUrl() }
+  }
+}
+
+/**
  * Native confirmation for a download+install (mirrors `offerAutoInstall` in auto-updater.ts,
  * but synchronous — the decision must be made before any destructive step). The message names
  * the feed host the code would come from; `notes` is a short release-name/notes summary shown
@@ -347,7 +441,9 @@ function extractReleaseUrl(info: { releaseNotes?: unknown } | undefined): string
   if (!info) return null
   const notes = info.releaseNotes
   if (typeof notes === 'string') {
-    const match = notes.match(/https:\/\/github\.com\/MuskStark\/FengYu\/releases\/tag\/[^\s")]+/)
+    // GITHUB_OWNER_REPO carries a '.' (FengYu4.0) — escape it for the regex.
+    const repoPattern = GITHUB_OWNER_REPO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = notes.match(new RegExp(`https://github\\.com/${repoPattern}/releases/tag/[^\\s")]+`))
     if (match) return match[0]
   }
   return releasePageUrl()
@@ -358,7 +454,7 @@ function releasePageUrl(): string {
     return updateDownloadPageUrl()
   } catch (err) {
     console.error('[updater] invalid intranet update download page:', err)
-    return 'https://github.com/MuskStark/FengYu/releases'
+    return GITHUB_RELEASES_URL
   }
 }
 

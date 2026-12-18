@@ -8,7 +8,7 @@
  *
  * The PRIMARY mechanism is the launch entry, not this module: `electron-builder.uos.yml` sets
  * `linux.executableArgs: [--no-sandbox]`, so every generated launch entry (the deb's
- * `/usr/share/applications/infinia-uos.desktop` menu shortcut, the AppImage's embedded desktop
+ * `/usr/share/applications/fengyu-desktop.desktop` menu shortcut, the AppImage's embedded desktop
  * file) starts Electron with the switch on the REAL process argv. Chromium on UOS reads sandbox
  * decisions from the process command line before a JS-added switch reliably applies, so the
  * menu shortcut carrying the argument — overwriting the arg-less entry from earlier builds,

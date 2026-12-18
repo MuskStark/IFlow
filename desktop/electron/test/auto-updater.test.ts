@@ -28,6 +28,12 @@ vi.mock('node:fs', () => ({
 // A reusable "an update is available" response from autoUpdater.checkForUpdates().
 const UPDATE_AVAILABLE = { updateInfo: { version: '9.9.9' } }
 const originalPlatform = process.platform
+// Linux/UOS portable routing (renderer-driven pipeline owns updates). Default false mirrors
+// the real module's behaviour under this file's electron/fs mocks (no marker, unpackaged).
+const linuxPortableMode = { value: false }
+vi.mock('../src/updater/linux-portable-updater', () => ({
+  isLinuxPortable: () => linuxPortableMode.value,
+}))
 
 describe('checkForUpdates skips JRE variant', () => {
   beforeEach(async () => {
@@ -248,7 +254,7 @@ describe('checkForUpdates signed build (baked metadata fengyu.signedRelease=true
     expect(autoUpdater.autoDownload).toBe(false)
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false)
     expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
-    expect(electron.shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu/releases')
+    expect(electron.shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
   })
 })
 
@@ -256,6 +262,47 @@ describe('checkForUpdates signed build (baked metadata fengyu.signedRelease=true
  * Unit tests for the readSignedReleaseFlag contract: it reads ONLY the baked `fengyu.signedRelease`
  * field, fails safe (false) on missing/malformed metadata, and ignores the environment entirely.
  */
+describe('checkForUpdates routes Linux portable to the renderer-driven pipeline', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    linuxPortableMode.value = true
+    process.env.FENGYU_UPDATE_API_BASE = 'http://proxy.local:8088'
+    ;(process as any).resourcesPath = '/fake/resources'
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    const electron = await import('electron')
+    const fs = await import('node:fs')
+    // A portable tree always bundles the JRE — without the portable route, configureUpdateFeed
+    // would mark it `unsupported` and updates would silently die (the exact regression pinned
+    // by the warnSpy assertion below).
+    ;(fs.existsSync as any).mockImplementation((p: string) => p.includes('jre'))
+    ;(fs.readFileSync as any).mockImplementation((p: string) =>
+      p.endsWith('package-type') ? 'deb' : JSON.stringify({ fengyu: { signedRelease: false } }),
+    )
+    ;(electron.dialog.showMessageBox as any).mockResolvedValue({ response: 1 })
+  })
+
+  afterEach(() => {
+    linuxPortableMode.value = false
+  })
+
+  it('skips electron-updater entirely (no feed decision, no unsupported error, no check)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { autoUpdater } = await import('electron-updater')
+    const { checkForUpdates } = await import('../src/updater/auto-updater')
+    await checkForUpdates()
+
+    expect(autoUpdater.setFeedURL).not.toHaveBeenCalled()
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled()
+    // Not the `unsupported` JRE branch either — portable Linux DOES self-update via
+    // ipc/update.ts; the startup path only stands down.
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('JRE-bundled build'))
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Linux portable build detected'))
+    warnSpy.mockRestore()
+    logSpy.mockRestore()
+  })
+})
+
 describe('readSignedReleaseFlag build-time metadata contract', () => {
   it('returns true only when fengyu.signedRelease === true', async () => {
     const { readSignedReleaseFlag } = await import('../src/updater/auto-updater')

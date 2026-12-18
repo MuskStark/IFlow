@@ -34,6 +34,9 @@ const allWindows: {
 }[] = []
 const portableMode = { value: false }
 const portableCheck = vi.fn()
+// Linux/UOS portable branch (digest-verified exception to the unsigned gate).
+const linuxPortableMode = { value: false }
+const linuxPortableCheck = vi.fn()
 // signedRelease gate state (P0-9 parity): default true so the consent+install tests exercise
 // the signed path; the unsigned tests flip it to assert the manual-download fallback.
 const signedRelease = { value: true }
@@ -64,6 +67,13 @@ vi.mock('../src/updater/portable-updater', () => ({
   armPortableUpdate: vi.fn(),
   releasePortableUpdate: vi.fn(),
   preCopyPortable: vi.fn(async () => ({ filesCopied: 3, filesSkipped: 1, bytesCopied: 10 })),
+}))
+vi.mock('../src/updater/linux-portable-updater', () => ({
+  isLinuxPortable: () => linuxPortableMode.value,
+  checkLinuxPortableUpdate: linuxPortableCheck,
+  downloadAndExtractLinuxPortable: vi.fn(),
+  armLinuxPortableUpdate: vi.fn(),
+  releaseLinuxPortableUpdate: vi.fn(),
 }))
 // The ipc handler logs each portable-install step to update.log; keep unit tests off the real FS.
 vi.mock('../src/updater/update-log', () => ({
@@ -107,6 +117,7 @@ beforeEach(async () => {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   portableMode.value = false
+  linuxPortableMode.value = false
   signedRelease.value = true
   delete process.env.FENGYU_UPDATE_API_BASE
 })
@@ -295,7 +306,7 @@ describe('update:download-install (Windows/Linux)', () => {
 
     const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
     expect(result.action).toBe('manual')
-    expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu/releases')
+    expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
     expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
   })
 })
@@ -413,8 +424,8 @@ describe('update store-channel fallback (P1-3: macOS / NSIS / JRE builds)', () =
       }
 
       expect(result.action).toBe('manual')
-      expect(result.releaseUrl).toBe('https://github.com/MuskStark/FengYu/releases')
-      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu/releases')
+      expect(result.releaseUrl).toBe('https://github.com/MuskStark/FengYu4.0/releases')
+      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
       expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
       expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled()
     })
@@ -432,7 +443,7 @@ describe('update store-channel fallback (P1-3: macOS / NSIS / JRE builds)', () =
       const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
 
       expect(result.action).toBe('manual')
-      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu/releases')
+      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
       expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
       expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled()
     })
@@ -534,6 +545,119 @@ describe('update:download-install (Windows portable)', () => {
     expect(preCopyPortable).not.toHaveBeenCalled()
     expect(releasePortableUpdate).not.toHaveBeenCalled()
     expect(app.quit).not.toHaveBeenCalled()
+  })
+})
+
+describe('update (Linux/UOS portable — digest-verified exception to the unsigned gate)', () => {
+  const LINUX_INFO = {
+    version: '9.9.9',
+    zipUrl: 'http://proxy.local:8088/fengyu-releases/download/iFlow-UOS-9.9.9-linux-x64-portable.zip',
+    sha256: 'c'.repeat(64),
+    releaseUrl: 'http://proxy.local:8088/files',
+    releaseName: 'iFlow 9.9.9',
+  }
+
+  beforeEach(() => {
+    linuxPortableMode.value = true
+    linuxPortableCheck.mockResolvedValue(LINUX_INFO)
+    // UOS builds are unsigned — the whole point of this describe is that the portable pipeline
+    // still runs, justified by the mandatory package digest.
+    signedRelease.value = false
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    ;(process as { resourcesPath?: string }).resourcesPath = '/fake/resources'
+    process.env.FENGYU_UPDATE_API_BASE = 'http://proxy.local:8088'
+  })
+
+  it('update:check routes to the Linux portable pipeline instead of electron-updater', async () => {
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const result = (await handlers.get('update:check')!({ sender: {} })) as {
+      updateAvailable: boolean
+      version: string | null
+    }
+
+    expect(linuxPortableCheck).toHaveBeenCalledTimes(1)
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled()
+    expect(result.updateAvailable).toBe(true)
+    expect(result.version).toBe('9.9.9')
+  })
+
+  it('update:check falls back to the manual page when the feed has no update', async () => {
+    linuxPortableCheck.mockResolvedValue(null)
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const result = (await handlers.get('update:check')!({ sender: {} })) as {
+      updateAvailable: boolean
+      releaseUrl: string | null
+    }
+    expect(result.updateAvailable).toBe(false)
+    expect(result.releaseUrl).toBe('http://proxy.local:8088/web')
+  })
+
+  it('an UNSIGNED portable build still installs: the mandatory digest is the integrity gate', async () => {
+    // The deliberate P0-9 exception: UOS portable builds are baked signedRelease:false, but the
+    // pipeline refuses any package without a verified SHA-256 digest before arming anything.
+    const { downloadAndExtractLinuxPortable, armLinuxPortableUpdate, releaseLinuxPortableUpdate } =
+      await import('../src/updater/linux-portable-updater')
+    const { dialog, app, shell } = await import('electron')
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
+
+    expect(result.action).toBe('restarting')
+    expect(shell.openExternal).not.toHaveBeenCalled()
+    expect(dialog.showMessageBoxSync).toHaveBeenCalledWith(
+      expect.objectContaining({ buttons: ['Install', 'Cancel'], message: expect.stringContaining('9.9.9') }),
+    )
+    expect(downloadAndExtractLinuxPortable).toHaveBeenCalledTimes(1)
+    expect(armLinuxPortableUpdate).toHaveBeenCalledTimes(1)
+    expect(releaseLinuxPortableUpdate).toHaveBeenCalledTimes(1)
+    // Same quit choreography as the Windows portable: windows destroyed, quit requested.
+    expect(allWindows[0].destroy).toHaveBeenCalledTimes(1)
+    expect(app.quit).toHaveBeenCalled()
+    expect(sentMessages).toContainEqual({ channel: 'update:state', payload: { state: 'downloading' } })
+    expect(sentMessages).toContainEqual({ channel: 'update:state', payload: { state: 'installing' } })
+  })
+
+  it('aborts the pipeline when the consent dialog is declined', async () => {
+    const { downloadAndExtractLinuxPortable, armLinuxPortableUpdate, releaseLinuxPortableUpdate } =
+      await import('../src/updater/linux-portable-updater')
+    const { dialog, app } = await import('electron')
+    ;(dialog.showMessageBoxSync as ReturnType<typeof vi.fn>).mockReturnValueOnce(1)
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const result = (await handlers.get('update:download-install')!({ sender: {} })) as {
+      action: string
+      releaseUrl: string
+    }
+
+    expect(result.action).toBe('manual')
+    expect(result.releaseUrl).toBe(LINUX_INFO.releaseUrl)
+    expect(downloadAndExtractLinuxPortable).not.toHaveBeenCalled()
+    expect(armLinuxPortableUpdate).not.toHaveBeenCalled()
+    expect(releaseLinuxPortableUpdate).not.toHaveBeenCalled()
+    expect(app.quit).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the manual page on a pipeline error and never quits', async () => {
+    linuxPortableCheck.mockRejectedValue(new Error('no verifiable SHA-256 digest'))
+    const { app } = await import('electron')
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const result = (await handlers.get('update:download-install')!({ sender: {} })) as {
+      action: string
+      releaseUrl: string
+    }
+    expect(result.action).toBe('manual')
+    expect(app.quit).not.toHaveBeenCalled()
+    expect(sentMessages).toContainEqual(
+      expect.objectContaining({ channel: 'update:state', payload: expect.objectContaining({ state: 'error' }) }),
+    )
   })
 })
 

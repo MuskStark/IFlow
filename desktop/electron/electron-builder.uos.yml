@@ -4,7 +4,10 @@
 # why `--config.<key>` CLI overrides cannot be used for arrays (extraResources).
 #
 # The ONLY differences from electron-builder.jre.yml (the JRE variant):
-#   - productName = iFlow-UOS (artifact/install prefix `iFlow-UOS-…`, executable `iflow-uos`)
+#   - productName = iFlow-UOS (artifact/install prefix `iFlow-UOS-…`; the Linux executable,
+#     deb package name and desktop entry all derive from package.json `name` = `fengyu-desktop`
+#     — app-builder-lib's LinuxPackager.executableName — so the deb installs
+#     /usr/share/applications/fengyu-desktop.desktop and ships the fengyu-desktop binary)
 #   - extraMetadata.fengyu.uos = true — baked into the packaged package.json; the main process
 #     reads it at startup (src/desktop/uos.ts) and switches to no-sandbox launch mode, because
 #     non-root UOS systems forbid every OS-level sandbox (unprivileged user namespaces are
@@ -13,8 +16,8 @@
 #     writes to <cwd>/.fengyu: launched from the UOS menu the cwd is `/`, which is unwritable
 #     for non-root and crashed the logger's mkdirSync.
 #   - linux.executableArgs = [--no-sandbox] — the switch rides on the REAL command line in every
-#     generated launch entry (the deb's /usr/share/applications/infinia-uos.desktop menu shortcut
-#     and the AppImage's embedded desktop file). That is the primary no-sandbox mechanism: the
+#     generated launch entry (the deb's /usr/share/applications/fengyu-desktop.desktop menu
+#     shortcut and the AppImage's embedded desktop file). That is the primary no-sandbox mechanism: the
 #     main-process appendSwitch alone proved unreliable on UOS, where Chromium reads sandbox
 #     decisions from the process argv before the JS-added switch can apply. Upgrades overwrite
 #     the arg-less menu shortcut dpkg-installed by earlier builds (same desktop file name), and
@@ -82,7 +85,7 @@ linux:
   category: Development
   maintainer: FengYu
   # Puts --no-sandbox on the actual Electron argv in every generated launch entry — the deb
-  # menu shortcut becomes `Exec=/opt/iFlow-UOS/infinia-uos --no-sandbox %U` and the AppImage
+  # menu shortcut becomes `Exec=/opt/iFlow-UOS/fengyu-desktop --no-sandbox %U` and the AppImage
   # desktop entry pins `AppRun --no-sandbox %U` (no longer just the toolset-dependent default).
   # The JS-side appendSwitch in src/desktop/uos.ts stays as the fallback for direct terminal /
   # double-click launches that bypass a desktop entry; it must not be the only mechanism.

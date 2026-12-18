@@ -6,7 +6,8 @@
 #     signing keystore arrive as base64 secrets and are decoded before the shaded-jar build,
 #     so FengYu/target/FengYu-*.jar comes out SEALED (LicenseProtector + jarsigner) exactly
 #     like the local customer builds,
-#   - targets the UOS variant only (AppImage + deb, bundled JRE via build-jre.sh).
+#   - targets the UOS variant only (AppImage + deb + a user-directory portable zip, bundled
+#     JRE via build-jre.sh).
 #
 # Prereqs (one-time, via `gh secret set`):
 #   LICENSE_PROPERTIES_B64 = base64 of FengYu/license-build.properties
@@ -160,11 +161,40 @@ jobs:
           ARCH_FLAG: ${{ inputs.arch == 'arm64' && '--arm64' || '--x64' }}
         run: npx electron-builder --linux "$ARCH_FLAG" --publish never --config electron-builder.uos.yml
 
+      # Third pass — the user-directory portable tree (no root, no /opt). Built with the `dir`
+      # target into a SEPARATE output dir so the AppImage/deb artifacts above are untouched.
+      # FENGYU_LINUX_PORTABLE_ZIP=1 makes scripts/after-pack.cjs write the resources/
+      # fengyu-linux-portable marker that src/updater/linux-portable-updater.ts detects (the
+      # deb pass leaves it out; the marker must only ever appear in the portable tree).
+      # scripts/package-uos-portable.sh then zips the linux-unpacked tree with executable bits
+      # preserved (zip -y) and asserts fengyu-desktop / resources/jre/bin/java / install.sh are
+      # 0755 INSIDE the finished zip via unzip -Z before the artifact uploads.
+      - name: Build UOS portable tree (dir target, user-mode)
+        working-directory: desktop/electron
+        env:
+          ARCH_FLAG: ${{ inputs.arch == 'arm64' && '--arm64' || '--x64' }}
+          FENGYU_LINUX_PORTABLE_ZIP: '1'
+        run: |
+          npx electron-builder --linux dir "$ARCH_FLAG" --publish never --config electron-builder.uos.yml --config.directories.output=../dist-electron-uos-portable
+          scripts/package-uos-portable.sh \
+            ../dist-electron-uos-portable/linux-unpacked \
+            ../dist-electron-uos-portable \
+            "${{ steps.version.outputs.version }}"
+
       - name: Collect artifacts
+        env:
+          ARCH: ${{ inputs.arch }}
         run: |
           mkdir -p out
           cp desktop/dist-electron-uos/*.AppImage out/
           cp desktop/dist-electron-uos/*.deb out/
+          # The portable zip carries the built arch in its name (package-uos-portable.sh names
+          # it after the machine that built the tree) — glob linux-${ARCH} so an arm64 run
+          # collects its arm64 zip instead of pretending everything is x64.
+          cp desktop/dist-electron-uos-portable/iFlow-UOS-*-linux-${ARCH}-portable.zip out/
+          cp desktop/dist-electron-uos-portable/iFlow-UOS-*-linux-${ARCH}-portable.zip.sha256 out/
+          # The installer also ships as a standalone artifact (it sits inside the zip root too).
+          cp desktop/electron/scripts/install.sh out/install.sh
           (cd out && sha256sum * > SHA256SUMS.txt)
           ls -lh out
 

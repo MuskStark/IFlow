@@ -503,6 +503,31 @@ jobs:
         shell: bash
         run: npx electron-builder --linux --publish never --config electron-builder.uos.yml
 
+      # UOS portable (user-directory install) — same recipe as the uos-x64-build workflow: a
+      # `dir` pass into a SEPARATE output dir, marker via FENGYU_LINUX_PORTABLE_ZIP=1, zipped
+      # by scripts/package-uos-portable.sh with executable bits preserved and asserted. It must
+      # ship on the release itself: the in-app updater's GitHub fallback (no store api-base)
+      # downloads iFlow-UOS-<version>-linux-x64-portable.zip plus its SHA256SUMS.txt digest
+      # source from this release's assets.
+      - name: Build Electron bundle (UOS portable)
+        if: runner.os == 'Linux'
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          FENGYU_LINUX_PORTABLE_ZIP: '1'
+        run: |
+          npx electron-builder --linux dir --publish never --config electron-builder.uos.yml --config.directories.output=../dist-electron-uos-portable
+          scripts/package-uos-portable.sh \
+            ../dist-electron-uos-portable/linux-unpacked \
+            ../dist-electron-uos-portable \
+            "$FENGYU_RELEASE_VERSION"
+          # Stage the standalone installer NEXT TO the zip: the release body documents
+          # "unzip beside the archive, then run bash install.sh", and install.sh refuses to
+          # run without the .sha256 sidecar. package-uos-portable.sh already writes the
+          # .zip.sha256 sidecar into the same dir, so the uploaded
+          # desktop/dist-electron-uos-portable/** artifact carries zip + sidecar + installer.
+          cp scripts/install.sh ../dist-electron-uos-portable/install.sh
+
       - name: Upload desktop bundles
         uses: actions/upload-artifact@v4
         with:
@@ -511,6 +536,7 @@ jobs:
             desktop/dist-electron-lite/**
             desktop/dist-electron-jre/**
             desktop/dist-electron-uos/**
+            desktop/dist-electron-uos-portable/**
           if-no-files-found: error
 
   # ==========================================================================
@@ -558,6 +584,8 @@ jobs:
           done < <(find artifacts -type f \( \
             -name 'iFlow.jar' -o \
             -name '*.zip' -o -name '*.tar.gz' -o \
+            -name '*.zip.sha256' -o \
+            -name 'install.sh' -o \
             -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.rpm' -o \
             -name '*.msi' -o \
             -name '*-setup.exe' -o \
@@ -593,6 +621,15 @@ jobs:
           rm -f /tmp/release-ed25519.key
           echo "Signed checksums.txt (Ed25519): $(cat checksums.txt.sig)"
 
+      # The Linux/UOS portable updater's GitHub fallback derives the package digest from a
+      # release asset named exactly SHA256SUMS.txt (see linux-portable-updater.ts), and
+      # install.sh-side tooling expects the same shape. Publish the identical digest list
+      # under that name; checksums.txt keeps its Ed25519-signature surface untouched.
+      - name: Publish SHA256SUMS.txt (portable-updater digest source)
+        run: |
+          cp release-files/checksums.txt release-files/SHA256SUMS.txt
+          diff -q release-files/checksums.txt release-files/SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -625,6 +662,13 @@ jobs:
             **UOS (统信)** — `iFlow-UOS-*-linux-x64.AppImage` + `.deb`: JRE-based, self-contained,
             and runs with the Chromium sandbox disabled (`no-sandbox`) so non-root UOS users — where
             every OS-level sandbox is forbidden — can launch it directly.
+
+            **UOS portable (无 root 安装)** — `iFlow-UOS-*-linux-x64-portable.zip` (+ `install.sh`):
+            a no-root, user-directory install for UOS/Linux x64. Unzip beside the archive, then run
+            `bash install.sh` (installs to `$HOME/iFlow`, registers a per-user menu entry, verifies
+            the `.sha256` sidecar, and keeps one rollback copy per upgrade). In-app self-update is
+            enabled for this form; every package is verified against its published SHA-256 before
+            it is applied.
 
             ### Web (portable, loopback-only)
             `Infinia-${{ env.VERSION }}-web.zip` / `.tar.gz` — unzip and run:

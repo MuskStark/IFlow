@@ -1,7 +1,9 @@
 #!/bin/sh
 # deb maintainer script (postinst) for the UOS variant — wired up via deb.afterInstall in
 # electron-builder.uos.yml and passed to fpm as --after-install. Runs as root on install
-# and upgrade, after dpkg has unpacked /usr/share/applications/infinia-uos.desktop.
+# and upgrade, after dpkg has unpacked /usr/share/applications/fengyu-desktop.desktop
+# (the desktop file is named after the Linux executable, which app-builder-lib derives
+# from package.json `name` = fengyu-desktop).
 #
 # That unpack overwrites the arg-less menu shortcut dpkg-installed by earlier builds with
 # the entry carrying `--no-sandbox` on the Electron command line (linux.executableArgs).

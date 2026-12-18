@@ -11,11 +11,45 @@ lang: zh-CN
 本文件，请在根 CHANGELOG.md 中修改。
 
 ::: tip 最新发布
-**v4.0.7** — 2026-12-09 ·
-[GitHub 发布](https://github.com/MuskStark/FengYu/releases/tag/v4.0.7)
+**v4.0.8** — 2026-12-18 ·
+[GitHub 发布](https://github.com/MuskStark/FengYu/releases/tag/v4.0.8)
 :::
 
 ---
+
+## [4.0.8] — 2026-12-18
+
+### ✨ Added
+- **Control center (云控中心): an opt-in fleet server, a fleet terminal agent and a management
+  console.** The headless backend gains a fleet agent (`fan.summer.fengyu.fleet`) — the terminal
+  half of the cloud control center: a single long-poll contact loop (no heartbeat), a strict
+  egress policy that only ever talks to the configured license server, command execution behind
+  an allow-list bridge, status collection, log tailing with secret redaction, and a local state
+  store with an error recorder. It activates only on license-enabled builds that point at a
+  server with the fleet endpoints. The companion `license-server/` (Go) grows the fleet side
+  (registration, command queueing, terminal inventory), an authenticated admin API and a web
+  management console for servers, terminals and grants.
+- **The kiosk window became a generic host base, and the Web Kiosk plugin migrated onto it.**
+  The desktop shell's kiosk window and the backend kiosk broker are now a reusable foundation:
+  display plugins register on it and inject page scripts (`kiosk_inject`) instead of the shell
+  hard-coding kiosk-product behavior. The Web Kiosk plugin now owns its on-screen surfaces —
+  the monitoring panel and the zoom indicator are injected assets — and auto-enter login steps
+  run as plugin-injected page scripts (with URL-scoped stop conditions, SPA-navigation re-runs
+  and a new `retryEnterSteps` RPC that re-walks the steps on the live page without a reload).
+- **UOS portable install in the user's home directory, with self-update.** A root-free
+  installer (`install.sh`) unpacks the portable tree into `~/iFlow`, wires per-user menu/icon
+  integration and upgrades in place on re-run — it never writes under `/usr` or `/opt` and
+  never touches `~/.fengyu`. A Linux portable self-updater checks the release feed, verifies
+  SHA-256 digests and stages the new tree next to the live one.
+
+### 🐛 Fixed
+- **Excel split: big sheets now shard through a streaming path, and the row-limit check no
+  longer misreports.** Sheets above 200,000 data rows split through POI's streaming XLSX
+  reader with lazy shared strings and per-sheet streaming writers, so a multi-hundred-thousand-row
+  workbook no longer needs the whole DOM model in memory; the non-streaming path below the
+  threshold is byte-for-byte unchanged. The row-limit error now reports the actual data-row
+  count and the supported limit separately (`Sheet has {0} data rows, above the supported
+  limit of {1} rows`), fixing the false positive that fired on sheets within the limit.
 
 ## [4.0.7] — 2026-12-09
 

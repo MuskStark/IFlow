@@ -54,7 +54,7 @@ class UpdateCheckServiceTest {
     @Test
     void portableModeReflectsSystemProperty() {
         System.clearProperty(UpdateCheckService.PORTABLE_PROPERTY);
-        UpdateCheckService service = new UpdateCheckService("MuskStark/FengYu", "", 60);
+        UpdateCheckService service = new UpdateCheckService("MuskStark/IFlow", "", 60);
         assertFalse(service.isPortableMode(), "default should be desktop (not portable)");
 
         System.setProperty(UpdateCheckService.PORTABLE_PROPERTY, "true");
@@ -64,7 +64,7 @@ class UpdateCheckServiceTest {
     @Test
     void apiBaseDefaultsToEmptyWhenUnset() {
         // 默认 apiBase 空 → 走 GitHub。构造器不应抛异常。
-        UpdateCheckService service = new UpdateCheckService("MuskStark/FengYu", "", 60);
+        UpdateCheckService service = new UpdateCheckService("MuskStark/IFlow", "", 60);
         // isPortableMode 已经覆盖；这里只验证构造器接受空 apiBase 且 currentVersion 正常
         assertNotNull(service.currentVersion());
     }
@@ -72,7 +72,7 @@ class UpdateCheckServiceTest {
     @Test
     void apiBaseAcceptsTrailingSlashAndTrimsIt() {
         // 尾部斜杠应被去掉，避免拼出 http://host:8088//fengyu-releases/...
-        UpdateCheckService service = new UpdateCheckService("MuskStark/FengYu", "http://10.0.0.5:8088/", 60);
+        UpdateCheckService service = new UpdateCheckService("MuskStark/IFlow", "http://10.0.0.5:8088/", 60);
         assertNotNull(service);
         // currentVersion 不依赖 apiBase，仅确认构造成功
         assertNotNull(service.currentVersion());
@@ -81,7 +81,7 @@ class UpdateCheckServiceTest {
     @Test
     void backendRejectsStoreChannelBecauseItCannotInstallDesktopPackages() {
         UpdateCheckService service = new UpdateCheckService(
-                "MuskStark/FengYu", "http://10.0.0.5:8088/", 60);
+                "MuskStark/IFlow", "http://10.0.0.5:8088/", 60);
         IllegalStateException error = assertThrows(IllegalStateException.class, () -> service.check(true));
         assertTrue(error.getMessage().contains("portable Web builds stay on GitHub"));
     }

@@ -22,7 +22,7 @@ Build the backend, then launch it alongside the frontend.
 Build the backend through the repository Maven wrapper:
 
 ```bash
-git clone https://github.com/MuskStark/FengYu.git
+git clone https://github.com/MuskStark/IFlow.git
 cd FengYu
 ./mvnw clean package -f FengYu/pom.xml -DskipTests
 ```
@@ -84,7 +84,7 @@ yarn run build    # = yarn build:ts && electron-builder (host platform)
 
 ::: tip
 The desktop shell ships its own Chromium (no system WebView needed). You only need Java to run the
-backend. See the [desktop README](https://github.com/MuskStark/FengYu/blob/4.0.0/desktop/README.md)
+backend. See the [desktop README](https://github.com/MuskStark/IFlow/blob/4.0.0/desktop/README.md)
 for staging the JAR / plugins and the two with/without-JRE build variants.
 :::
 

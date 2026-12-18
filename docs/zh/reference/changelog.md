@@ -6,13 +6,13 @@ lang: zh-CN
 # 更新日志
 
 **Infinia（蜂语 / FengYu）** 的所有重要变更。仓库中的
-[CHANGELOG.md](https://github.com/MuskStark/FengYu/blob/main/CHANGELOG.md) 是唯一权威、始终最新的来源 —— 本页
+[CHANGELOG.md](https://github.com/MuskStark/IFlow/blob/main/CHANGELOG.md) 是唯一权威、始终最新的来源 —— 本页
 由文档站点在每次构建时自动生成（见 `docs/scripts/sync-changelog.mjs`）。请勿直接编辑
 本文件，请在根 CHANGELOG.md 中修改。
 
 ::: tip 最新发布
 **v4.0.8** — 2026-12-18 ·
-[GitHub 发布](https://github.com/MuskStark/FengYu/releases/tag/v4.0.8)
+[GitHub 发布](https://github.com/MuskStark/IFlow/releases/tag/v4.0.8)
 :::
 
 ---
@@ -894,7 +894,7 @@ lang: zh-CN
   - Built-in example skill `fengyu-features` (answers "what can FengYu do"), now with a
     `manifest.json` alongside its `SKILL.md`.
   - Skills are decoupled from plugins — they never touch `plugin-spec/` or a plugin manifest.
-  - See [docs/en/skills/](https://github.com/MuskStark/FengYu/blob/main/docs/en/skills/) and [docs/zh/skills/](https://github.com/MuskStark/FengYu/blob/main/docs/zh/skills/).
+  - See [docs/en/skills/](https://github.com/MuskStark/IFlow/blob/main/docs/en/skills/) and [docs/zh/skills/](https://github.com/MuskStark/IFlow/blob/main/docs/zh/skills/).
 - **IDE plugin debugging (plugin toolchain 1.1.0)** — `fengyu plugin dev` is replaced by an
   IDE-native flow so third-party authors debug UI and worker with real breakpoints, no JDWP
   remote attach.
@@ -1357,7 +1357,7 @@ lang: zh-CN
 - **Security posture:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`. Navigation
   guards — `setWindowOpenHandler` delegates `http(s)` targets to the system browser and denies
   `window.open('file://...')`; `will-navigate` blocks cross-origin in-page navigation. See
-  [docs/en/architecture/desktop.md](https://github.com/MuskStark/FengYu/blob/main/docs/en/architecture/desktop.md).
+  [docs/en/architecture/desktop.md](https://github.com/MuskStark/IFlow/blob/main/docs/en/architecture/desktop.md).
 - Consolidated 7 plugin toolchain directories (2 Maven + 4 npm + schema) into `toolchain/`,
   flattening intermediate layers and unifying short semantic names
   (`sdk-java`/`devkit-java`/`sdk-ts`/`ui`/`dev`/`cli`/`spec`):
@@ -2205,7 +2205,7 @@ This release rebuilds the AI subsystem on LangChain4j and unifies the two cloud 
 
 ### ⚠️ Breaking Changes
 
-- **`AiService` interface removed** — replaced by `ChatBackend`. External plugins calling `AiServiceProvider.getService()` must change the return type from `AiService` to `ChatBackend`. See [`docs/migration-3.1.md`](https://github.com/MuskStark/FengYu/blob/main/migration-3.1.md) for the migration guide.
+- **`AiService` interface removed** — replaced by `ChatBackend`. External plugins calling `AiServiceProvider.getService()` must change the return type from `AiService` to `ChatBackend`. See [`docs/migration-3.1.md`](https://github.com/MuskStark/IFlow/blob/main/migration-3.1.md) for the migration guide.
 - **`OpenAiService` and `AnthropicService` concrete classes removed** — replaced by a single `CloudChatBackend` class with `openAi(...)` / `anthropic(...)` static factories. One unified class serves both providers.
 - **`CloudAiConfigProvider` and standalone `StreamingResponseHandlerBridge` removed** — their logic moved into `CloudChatBackend` (config accessors are public methods on the class; the stream bridge is a private inner class).
 - **`AiServiceImpl` renamed to `LocalChatBackend`** — pure rename, no behavior change.
@@ -2222,7 +2222,7 @@ This release rebuilds the AI subsystem on LangChain4j and unifies the two cloud 
 - `LocalChatBackend` (renamed from `AiServiceImpl`).
 - `AiToolCall.of(id, name, arguments)` overload to preserve server-issued tool-call IDs when bridging from LangChain4j.
 - Tests: `CloudChatBackendTest` (11) + adapter tests for `ChatMessageMapper` / `AiToolToToolSpecification`; `ThinkingStreamSegmenterTest` (11) + `LocalChatBackendMaxTokensTest` (3).
-- Migration guide at [`docs/migration-3.1.md`](https://github.com/MuskStark/FengYu/blob/main/migration-3.1.md) (EN + ZH).
+- Migration guide at [`docs/migration-3.1.md`](https://github.com/MuskStark/IFlow/blob/main/migration-3.1.md) (EN + ZH).
 
 ### ♻️ Changed
 

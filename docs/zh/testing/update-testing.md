@@ -17,7 +17,7 @@
 
 ### 如何确认较新 release 有必需的 feed 文件
 
-打开 `https://github.com/MuskStark/FengYu/releases/tag/v<新版本>`，确认下列产物存在（任一缺失都说明 CI 改动未生效，自动更新无法工作）：
+打开 `https://github.com/MuskStark/IFlow/releases/tag/v<新版本>`，确认下列产物存在（任一缺失都说明 CI 改动未生效，自动更新无法工作）：
 
 | 产物 | 谁需要 |
 |---|---|

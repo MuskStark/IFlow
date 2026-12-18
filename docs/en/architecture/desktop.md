@@ -282,7 +282,7 @@ forms — nothing to migrate), and an existing deb install is only *reported* (r
 AppImage (`APPIMAGE` set) or a deb (`package-type` file). electron-updater is bypassed for it —
 a `dir` build has no `app-update.yml`, and the shared-GitHub/JRE rule would mark it unsupported.
 The renderer-driven pipeline instead probes the store-compat feed (`channel=uos-portable`) or
-the GitHub release of `MuskStark/FengYu4.0` for `iFlow-UOS-<ver>-linux-x64-portable.zip`,
+the GitHub release of `MuskStark/IFlow` for `iFlow-UOS-<ver>-linux-x64-portable.zip`,
 downloads it (512 MB cap) after a native consent dialog, and arms a detached POSIX replace
 script beside the executable. The script waits for the app PID to exit (bounded, then
 SIGTERM/SIGKILL), sweeps processes whose `/proc/<pid>/exe` lives under the app dir (the backend

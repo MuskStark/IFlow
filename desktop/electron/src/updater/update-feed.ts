@@ -125,7 +125,7 @@ export type UpdateFeedOutcome =
  * `publish` blocks in electron-builder*.yml upload here). Centralised so the update-feed
  * fallback, the portable updaters and the manual-download page can never drift apart.
  */
-export const GITHUB_REPO = { owner: 'MuskStark', repo: 'FengYu4.0' } as const
+export const GITHUB_REPO = { owner: 'MuskStark', repo: 'IFlow' } as const
 /** `owner/repo` form of {@link GITHUB_REPO}, for API URLs and release-note links. */
 export const GITHUB_OWNER_REPO = `${GITHUB_REPO.owner}/${GITHUB_REPO.repo}`
 /** The GitHub releases page — manual-download target whenever no safe auto-update feed exists. */

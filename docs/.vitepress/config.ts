@@ -140,18 +140,18 @@ const zhSidebar = {
 export default defineConfig({
   title: 'Infinia',
   description: 'Where bees go, flows follow. — A modular web + desktop toolbox.',
-  // The docs site is served from a sub-path (muskstark.github.io/FengYu/),
+  // The docs site is served from a sub-path (muskstark.github.io/IFlow/),
   // not the domain root, so every internal link/asset must be prefixed with it.
-  base: '/FengYu/',
+  base: '/IFlow/',
   lastUpdated: true,
   cleanUrls: true,
   srcExclude: ['superpowers/**'],
   // Dead-link checking is intentionally left enabled (no `ignoreDeadLinks`):
   // all EN + ZH pages are complete, so the build must fail loudly on any
   // broken internal link rather than silently swallowing it.
-  sitemap: { hostname: 'https://muskstark.github.io/FengYu/' },
+  sitemap: { hostname: 'https://muskstark.github.io/IFlow/' },
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/FengYu/logo.svg' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/IFlow/logo.svg' }],
     ['meta', { name: 'theme-color', content: '#6750A4' }]
   ],
   locales: {
@@ -160,7 +160,7 @@ export default defineConfig({
   },
   themeConfig: {
     logo: '/logo.svg',
-    socialLinks: [{ icon: 'github', link: 'https://github.com/MuskStark/FengYu' }],
+    socialLinks: [{ icon: 'github', link: 'https://github.com/MuskStark/IFlow' }],
     search: { provider: 'local' },
     footer: {
       message: 'Released under the GPL-3.0 License.',

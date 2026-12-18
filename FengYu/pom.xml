@@ -294,7 +294,7 @@
                                     <icon>src/main/resources/icons/FengYu.ico</icon>
                                     <errTitle>FengYu Error</errTitle>
                                     <downloadUrl>https://adoptium.net/</downloadUrl>
-                                    <supportUrl>https://github.com/MuskStark/FengYu</supportUrl>
+                                    <supportUrl>https://github.com/MuskStark/IFlow</supportUrl>
                                     <jre>
                                         <minVersion>17</minVersion>
                                         <jdkPreference>preferJre</jdkPreference>

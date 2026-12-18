@@ -29,7 +29,7 @@ lang: zh-CN
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 30 },
   "permissions": [],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": {
     "methods": {

@@ -14,7 +14,7 @@ splitting, email, markdown, and more) ship as official plugins the Agent can cal
 > **Vue 3.5 + TypeScript** frontend (identical for browser and desktop), and an **Electron 43.x**
 > desktop shell that sidecar-launches the Java backend. Built-in tools become official plugins that
 > expose a JSON-RPC worker backend plus a micro-frontend UI bundle. JavaFX has been removed.
-> See [`CHANGELOG.md`](CHANGELOG.md) and the [online docs](https://muskstark.github.io/FengYu/) for the current state.
+> See [`CHANGELOG.md`](CHANGELOG.md) and the [online docs](https://muskstark.github.io/IFlow/) for the current state.
 >
 > Run the backend: `java -jar FengYu/target/FengYu-*.jar --token=<t>` (binds port 24056 by default)
 > · frontend: `cd frontend && yarn run dev` · smoke test: `scripts/e2e-smoke.sh`.
@@ -47,7 +47,7 @@ Build the backend module through the repository Maven wrapper:
 
 ```bash
 # Clone the repository
-git clone https://github.com/MuskStark/FengYu.git
+git clone https://github.com/MuskStark/IFlow.git
 cd FengYu
 
 # 1. Build the backend fat JAR
@@ -247,7 +247,7 @@ GNU General Public License v3.0 — see [LICENSE](LICENSE).
 
 ## Documentation
 
-- 🌐 **Online docs:** https://muskstark.github.io/FengYu/ (English + 简体中文)
+- 🌐 **Online docs:** https://muskstark.github.io/IFlow/ (English + 简体中文)
 - [CHANGELOG](CHANGELOG.md) — Release history
 - [AGENTS.md](AGENTS.md) — Technical documentation for AI assistants
 

@@ -32,7 +32,7 @@ lang: zh-CN
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 60 },
   "permissions": ["files.read", "files.write", "network"],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": { "methods": { /* 见下文方法表 */ } },
   "aiTools": [ /* 六个工具，见下文 */ ]

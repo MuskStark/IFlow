@@ -48,7 +48,7 @@
   <name>FengYu Plugin Worker SDK</name>
   <description>Dependency-light JSON-RPC 2.0 worker runtime for FengYu plugin child processes.</description>
 
-  <url>https://github.com/MuskStark/FengYu</url>
+  <url>https://github.com/MuskStark/IFlow</url>
   <licenses>
     <license>
       <name>GNU General Public License v3.0</name>
@@ -138,7 +138,7 @@
     <repository>
       <id>github</id>
       <name>GitHub Packages</name>
-      <url>https://maven.pkg.github.com/MuskStark/FengYu</url>
+      <url>https://maven.pkg.github.com/MuskStark/IFlow</url>
     </repository>
   </distributionManagement>
 </project>

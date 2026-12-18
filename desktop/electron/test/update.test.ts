@@ -306,7 +306,7 @@ describe('update:download-install (Windows/Linux)', () => {
 
     const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
     expect(result.action).toBe('manual')
-    expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
+    expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/IFlow/releases')
     expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
   })
 })
@@ -424,8 +424,8 @@ describe('update store-channel fallback (P1-3: macOS / NSIS / JRE builds)', () =
       }
 
       expect(result.action).toBe('manual')
-      expect(result.releaseUrl).toBe('https://github.com/MuskStark/FengYu4.0/releases')
-      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
+      expect(result.releaseUrl).toBe('https://github.com/MuskStark/IFlow/releases')
+      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/IFlow/releases')
       expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
       expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled()
     })
@@ -443,7 +443,7 @@ describe('update store-channel fallback (P1-3: macOS / NSIS / JRE builds)', () =
       const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
 
       expect(result.action).toBe('manual')
-      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
+      expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/IFlow/releases')
       expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
       expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled()
     })

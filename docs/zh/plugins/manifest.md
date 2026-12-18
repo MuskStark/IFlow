@@ -187,7 +187,7 @@ locale 条目还可包含按工具名索引的紧凑 `flowNodes` 对象；其中
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 30 },
   "permissions": [],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": {
     "methods": {
@@ -232,7 +232,7 @@ locale 条目还可包含按工具名索引的紧凑 `flowNodes` 对象；其中
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 60 },
   "permissions": ["files.read", "files.write"],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": {
     "methods": {

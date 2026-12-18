@@ -4,7 +4,7 @@
   "version": "4.0.8",
   "description": "iFlow desktop shell (Electron)",
   "author": "iFlow",
-  "homepage": "https://github.com/MuskStark/FengYu4.0",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "main": "dist/main.js",
   "scripts": {
     "build:ts": "tsc -p tsconfig.json",

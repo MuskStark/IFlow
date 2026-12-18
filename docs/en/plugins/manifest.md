@@ -199,7 +199,7 @@ The `fan.summer.markdown` manifest — a text plugin with no permissions and no 
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 30 },
   "permissions": [],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": {
     "methods": {
@@ -245,7 +245,7 @@ The `fan.summer.excel` manifest — a file plugin with read/write permissions an
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 30 },
   "permissions": ["files.read", "files.write"],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": {
     "methods": {

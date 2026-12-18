@@ -94,4 +94,4 @@ nsis:
 publish:
   provider: github
   owner: MuskStark
-  repo: FengYu4.0
+  repo: IFlow

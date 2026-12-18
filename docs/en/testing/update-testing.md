@@ -24,7 +24,7 @@ platform with the listed prerequisites.
 
 ### How to confirm the newer release has the required feed files
 
-Open `https://github.com/MuskStark/FengYu/releases/tag/v<NEW_VERSION>` and confirm these assets
+Open `https://github.com/MuskStark/IFlow/releases/tag/v<NEW_VERSION>` and confirm these assets
 exist (if any is missing, the CI change did not take effect and auto-update cannot work):
 
 | Asset | Required by |

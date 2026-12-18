@@ -441,7 +441,7 @@ function extractReleaseUrl(info: { releaseNotes?: unknown } | undefined): string
   if (!info) return null
   const notes = info.releaseNotes
   if (typeof notes === 'string') {
-    // GITHUB_OWNER_REPO carries a '.' (FengYu4.0) — escape it for the regex.
+    // Escape regex metacharacters in GITHUB_OWNER_REPO (the historical name FengYu4.0 contained a '.').
     const repoPattern = GITHUB_OWNER_REPO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const match = notes.match(new RegExp(`https://github\\.com/${repoPattern}/releases/tag/[^\\s")]+`))
     if (match) return match[0]

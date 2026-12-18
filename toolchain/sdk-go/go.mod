@@ -1,3 +1,3 @@
-module github.com/MuskStark/FengYu/toolchain/sdk-go
+module github.com/MuskStark/IFlow/toolchain/sdk-go
 
 go 1.26

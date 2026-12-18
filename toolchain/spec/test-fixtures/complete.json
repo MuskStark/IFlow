@@ -7,7 +7,7 @@
   "author": "FengYu",
   "icon": "language-markdown",
   "category": "text",
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 30 },

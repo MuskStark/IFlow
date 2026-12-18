@@ -26,7 +26,7 @@
   <name>FengYu Plugin DevKit</name>
   <description>Loopback-TCP JSON-RPC dev server plus the code-first contract annotation processor for FengYu plugin workers.</description>
 
-  <url>https://github.com/MuskStark/FengYu</url>
+  <url>https://github.com/MuskStark/IFlow</url>
   <licenses>
     <license>
       <name>GNU General Public License v3.0</name>
@@ -115,7 +115,7 @@
     <repository>
       <id>github</id>
       <name>GitHub Packages</name>
-      <url>https://maven.pkg.github.com/MuskStark/FengYu</url>
+      <url>https://maven.pkg.github.com/MuskStark/IFlow</url>
     </repository>
   </distributionManagement>
 </project>

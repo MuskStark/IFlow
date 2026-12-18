@@ -33,7 +33,7 @@ const targets = [
   { path: resolve(root, 'docs/zh/reference/changelog.md'), lang: 'zh' }
 ]
 
-const REPO = 'https://github.com/MuskStark/FengYu'
+const REPO = 'https://github.com/MuskStark/IFlow'
 
 // Match e.g. `## [4.0.0-alpha.8] — 2026-08-04` (em dash) — never `[Unreleased]`.
 const RELEASED_RE = /^## \[([^\]]+)\] — (\d{4}-\d{2}-\d{2})/m

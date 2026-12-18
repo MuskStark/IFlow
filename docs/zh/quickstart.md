@@ -21,7 +21,7 @@ lang: zh-CN
 通过仓库自带的 Maven wrapper 构建后端：
 
 ```bash
-git clone https://github.com/MuskStark/FengYu.git
+git clone https://github.com/MuskStark/IFlow.git
 cd FengYu
 ./mvnw clean package -f FengYu/pom.xml -DskipTests
 ```
@@ -82,7 +82,7 @@ yarn run build    # = yarn build:ts && electron-builder（当前平台）
 ```
 
 ::: tip
-桌面外壳自带 Chromium（无需系统 WebView）。你只需 Java 来运行后端。暂存 JAR / 插件以及带/不带 JRE 的两种构建变体，请参见 [desktop README](https://github.com/MuskStark/FengYu/blob/4.0.0/desktop/README.md)。
+桌面外壳自带 Chromium（无需系统 WebView）。你只需 Java 来运行后端。暂存 JAR / 插件以及带/不带 JRE 的两种构建变体，请参见 [desktop README](https://github.com/MuskStark/IFlow/blob/4.0.0/desktop/README.md)。
 :::
 
 ## 发布

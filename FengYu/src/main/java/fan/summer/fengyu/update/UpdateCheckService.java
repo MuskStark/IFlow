@@ -42,7 +42,7 @@ public class UpdateCheckService {
     private volatile Cached cached;
 
     public UpdateCheckService(
-            @Value("${fengyu.updates.repo:MuskStark/FengYu}") String repo,
+            @Value("${fengyu.updates.repo:MuskStark/IFlow}") String repo,
             @Value("${fengyu.updates.api-base:}") String apiBase,
             @Value("${fengyu.updates.cache-ttl-seconds:600}") long cacheTtlSeconds) {
         this(repo, apiBase, false, cacheTtlSeconds);
@@ -50,12 +50,12 @@ public class UpdateCheckService {
 
     @org.springframework.beans.factory.annotation.Autowired
     public UpdateCheckService(
-            @Value("${fengyu.updates.repo:MuskStark/FengYu}") String repo,
+            @Value("${fengyu.updates.repo:MuskStark/IFlow}") String repo,
             @Value("${fengyu.updates.api-base:}") String apiBase,
             @Value("${fengyu.store.allow-private-network:false}") boolean storeAllowPrivateNetwork,
             @Value("${fengyu.updates.cache-ttl-seconds:600}") long cacheTtlSeconds) {
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-        this.repo = repo == null ? "MuskStark/FengYu4.0" : repo.trim();
+        this.repo = repo == null ? "MuskStark/IFlow" : repo.trim();
         // 内网镜像地址（如 http://10.0.0.5:8088）。默认空 → 走 GitHub。
         // 配了就只走该地址（内网机器不连 GitHub），避免每次检查都等 GitHub 超时。
         this.apiBase = apiBase == null ? "" : apiBase.trim().replaceAll("/+$", "");

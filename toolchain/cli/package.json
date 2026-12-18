@@ -26,7 +26,7 @@
   "license": "GPL-3.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MuskStark/FengYu.git",
+    "url": "git+https://github.com/MuskStark/IFlow.git",
     "directory": "toolchain/cli"
   },
   "publishConfig": {

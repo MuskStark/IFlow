@@ -254,7 +254,7 @@ describe('checkForUpdates signed build (baked metadata fengyu.signedRelease=true
     expect(autoUpdater.autoDownload).toBe(false)
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false)
     expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled()
-    expect(electron.shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/FengYu4.0/releases')
+    expect(electron.shell.openExternal).toHaveBeenCalledWith('https://github.com/MuskStark/IFlow/releases')
   })
 })
 

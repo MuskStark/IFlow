@@ -36,7 +36,7 @@ the canonical example of a plugin that combines file I/O, **async jobs**, and AI
   "ui": { "entry": "ui/index.html" },
   "backend": { "callTimeoutSeconds": 60 },
   "permissions": ["files.read", "files.write", "network"],
-  "homepage": "https://github.com/MuskStark/FengYu",
+  "homepage": "https://github.com/MuskStark/IFlow",
   "official": true,
   "rpc": { "methods": { /* init, config.*, build.*, deploy.*, … — see below */ } },
   "aiTools": [ /* six tools — see below */ ]

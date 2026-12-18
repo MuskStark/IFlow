@@ -200,7 +200,7 @@ describe('checkLinuxPortableUpdate', () => {
     const release = fakeReleaseWith({ tag: 'v4.1.0', digest: `sha256:${'c'.repeat(64)}` })
     const fakeFetch = fakeFetchDispatch(release)
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    const info = await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
+    const info = await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetch)
     expect(info).not.toBeNull()
     expect(info!.version).toBe('4.1.0')
     expect(info!.sha256).toBe('c'.repeat(64))
@@ -211,7 +211,7 @@ describe('checkLinuxPortableUpdate', () => {
     process.env.FENGYU_UPDATE_API_BASE = 'http://store.local:8088/'
     const fakeFetch = fakeFetchDispatch(null)
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
+    await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetch)
     expect((fakeFetch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
       'http://store.local:8088/api/v1/compat/fengyu/fengyu-releases/api/releases/latest?channel=uos-portable',
     )
@@ -223,7 +223,7 @@ describe('checkLinuxPortableUpdate', () => {
     const release = fakeReleaseWith({ tag: 'v4.1.0', sumsAsset: true, sumsBody })
     const fakeFetch = fakeFetchDispatch(release, sumsBody)
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    const info = await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
+    const info = await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetch)
     expect(info).not.toBeNull()
     expect(info!.sha256).toBe('d'.repeat(64))
   })
@@ -235,7 +235,7 @@ describe('checkLinuxPortableUpdate', () => {
     const release = fakeReleaseWith({ tag: 'v4.1.0', checksumsTxt: checksumsBody })
     const fakeFetch = fakeFetchDispatch(release, '', { 'checksums.txt': checksumsBody })
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    const info = await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
+    const info = await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetch)
     expect(info).not.toBeNull()
     expect(info!.sha256).toBe('a'.repeat(64))
   })
@@ -245,7 +245,7 @@ describe('checkLinuxPortableUpdate', () => {
     const release = fakeReleaseWith({ tag: 'v4.1.0', sidecarBody })
     const fakeFetch = fakeFetchDispatch(release, '', { 'portable.zip.sha256': sidecarBody })
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    const info = await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetch)
+    const info = await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetch)
     expect(info).not.toBeNull()
     expect(info!.sha256).toBe('b'.repeat(64))
   })
@@ -253,11 +253,11 @@ describe('checkLinuxPortableUpdate', () => {
   it('REFUSES the update when neither the feed digest nor SHA256SUMS.txt yields a digest', async () => {
     const noSums = fakeReleaseWith({ tag: 'v4.1.0' })
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    await expect(checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetchDispatch(noSums))).rejects.toThrow(
+    await expect(checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetchDispatch(noSums))).rejects.toThrow(
       /without a verifiable SHA-256 digest/,
     )
     const withEmptySums = fakeReleaseWith({ tag: 'v4.1.0', sumsAsset: true, sumsBody: 'deadbeef  other.zip\n' })
-    await expect(checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetchDispatch(withEmptySums))).rejects.toThrow(
+    await expect(checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetchDispatch(withEmptySums))).rejects.toThrow(
       /without a verifiable SHA-256 digest/,
     )
   })
@@ -265,14 +265,14 @@ describe('checkLinuxPortableUpdate', () => {
   it('returns null when the release has no portable zip asset', async () => {
     const release = fakeReleaseWith({ tag: 'v4.1.0', assetName: 'iFlow-UOS-4.1.0-linux-x64.AppImage' })
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    expect(await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetchDispatch(release))).toBeNull()
+    expect(await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetchDispatch(release))).toBeNull()
   })
 
   it('returns null when the latest version equals or is lower than the running one (no downgrade)', async () => {
     for (const tag of ['v4.0.7', 'v4.0.6']) {
       const release = fakeReleaseWith({ tag, digest: `sha256:${'c'.repeat(64)}` })
       const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-      expect(await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetchDispatch(release))).toBeNull()
+      expect(await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetchDispatch(release))).toBeNull()
     }
   })
 
@@ -280,7 +280,7 @@ describe('checkLinuxPortableUpdate', () => {
     const release = fakeReleaseWith({ tag: 'v4.0.6', digest: `sha256:${'c'.repeat(64)}` })
     process.env.FENGYU_ALLOW_VERSION_DOWNGRADE = '1'
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    const info = await checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetchDispatch(release))
+    const info = await checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetchDispatch(release))
     expect(info).not.toBeNull()
     expect(info!.version).toBe('4.0.6')
   })
@@ -288,7 +288,7 @@ describe('checkLinuxPortableUpdate', () => {
   it('propagates a failed release probe', async () => {
     const fakeFetch = vi.fn(async () => ({ ok: false, status: 503 })) as unknown as typeof fetch
     const { checkLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
-    await expect(checkLinuxPortableUpdate('MuskStark/FengYu4.0', fakeFetch)).rejects.toThrow(/HTTP 503/)
+    await expect(checkLinuxPortableUpdate('MuskStark/IFlow', fakeFetch)).rejects.toThrow(/HTTP 503/)
   })
 })
 

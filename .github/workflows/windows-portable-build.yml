@@ -181,13 +181,31 @@ jobs:
             node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
           done
 
+      # Publisher signing (fleet-protocol.md §5), same as fengyu-release.yml's
+      # build-runtime: the secret decodes to a temp PEM and the sign script writes
+      # <archive>.sig.json sidecars + refreshes the .fyp.sha256 sidecars. Never echo it.
+      - name: Decode publisher signing key
+        env:
+          PLUGIN_PUBLISHER_KEY_B64: ${{ secrets.PLUGIN_PUBLISHER_KEY_B64 }}
+        run: |
+          test -n "$PLUGIN_PUBLISHER_KEY_B64" \
+            || { echo "secret PLUGIN_PUBLISHER_KEY_B64 is not set" >&2; exit 1; }
+          publisher_key="${RUNNER_TEMP}/iflow-publisher.pem"
+          printf '%s' "$PLUGIN_PUBLISHER_KEY_B64" | base64 --decode > "$publisher_key"
+          echo "PLUGIN_PUBLISHER_KEY=$publisher_key" >> "$GITHUB_ENV"
+
+      - name: Sign official plugins (Ed25519 publisher key)
+        run: scripts/sign-official-plugins.sh
+
       - name: Stage official .fyp packages and SHA-256 sidecars
         run: |
           mkdir -p staging/plugins
           for archive in OfficialPlugins/plugin-*/dist/*.fyp; do
             test -f "$archive.sha256" \
               || { echo "Missing required checksum sidecar: $archive.sha256"; exit 1; }
-            cp "$archive" "$archive.sha256" staging/plugins/
+            test -f "$archive.sig.json" \
+              || { echo "Missing required publisher signature sidecar: $archive.sig.json"; exit 1; }
+            cp "$archive" "$archive.sha256" "$archive.sig.json" staging/plugins/
           done
 
       - name: Build + test the backend (reactor, -Drevision)
@@ -210,6 +228,7 @@ jobs:
           path: |
             staging/plugins/*.fyp
             staging/plugins/*.fyp.sha256
+            staging/plugins/*.fyp.sig.json
           if-no-files-found: error
 
       - name: Upload frontend dist
@@ -339,7 +358,7 @@ jobs:
         run: |
           mkdir -p desktop/electron/resources/binaries/plugins
           cp inputs/Infinia.jar desktop/electron/resources/binaries/FengYu.jar
-          cp inputs/*.fyp inputs/*.fyp.sha256 desktop/electron/resources/binaries/plugins/
+          cp inputs/*.fyp inputs/*.fyp.sha256 inputs/*.fyp.sig.json desktop/electron/resources/binaries/plugins/
 
       - name: Build Electron bundle (without JRE)
         working-directory: desktop/electron

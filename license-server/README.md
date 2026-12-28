@@ -312,4 +312,4 @@ pin (current field state).
 ## Server version
 
 `GET /api/admin/health` reports `version` (const `serverVersion` in
-`adminapi.go`, currently `4.0.8`); bump it with app releases.
+`adminapi.go`, currently `4.0.9`); bump it with app releases.

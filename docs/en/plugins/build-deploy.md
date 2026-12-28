@@ -62,3 +62,29 @@ node toolchain/cli/bin/fengyu.mjs build OfficialPlugins/plugin-offlinepython
 Install a resulting `.fyp` through the host marketplace UI or `POST /api/plugin-packages/upload`
 (the deprecated `/api/plugin-market/upload` alias still forwards). The host validates archive limits, paths, manifest, UI entry, and Worker structure before
 registering it.
+
+## Publisher signing
+
+Official `.fyp` packages and fleet `app` packages (portable zips) are signed with the
+production Ed25519 publisher key `iflow-publisher-2026`. The matching PUBLIC key is bundled
+in the host at `FengYu/src/main/resources/plugin/trusted-publishers.json` (namespaces
+`fan.summer.` and `app`); operators can add more anchors via the overlay
+`trusted-plugin-publishers.json` in the runtime root. Deployed terminals trust ONLY the
+bundled key and that overlay — trust anchors are never distributed over the fleet channel,
+so a signature that does not verify against them fails installation.
+
+- **Sign plugins** — `scripts/sign-official-plugins.sh` writes `<archive>.sig.json` next to
+  every `dist/*.fyp` and refreshes the `.sha256` sidecars afterwards (ordering matters: the
+  seeder verifies the checksum sidecar, a stale one makes the plugin be skipped). Release
+  pipelines run it automatically; locally, `PLUGIN_SIGNING=off` skips signing.
+- **Sign an app package** — `scripts/sign-release-package.sh <zip>` writes `<zip>.sig.json`
+  (same sidecar format: `{algorithm, keyId, sha256, signature}` — base64 Ed25519 over the
+  exact bytes) plus `<zip>.sha256`. A locally built Windows portable zip must be signed with
+  it before uploading to the fleet console.
+- **Private key** — `release/publisher/iflow-publisher-2026.pem` (gitignored, mode 600).
+  CI receives it as the `PLUGIN_PUBLISHER_KEY_B64` Actions secret. Never commit, print, or
+  redistribute it.
+- **Rotation** — generate a fresh key (`openssl genpkey -algorithm ed25519`), add its public
+  PEM as a new `keys[]` entry in `trusted-publishers.json` (and under the license server's
+  `<data-dir>/publishers/*.pem`), update the secret, rebuild + re-sign, then list the old
+  key id under `revokedKeys[]` once nothing signs with it anymore.

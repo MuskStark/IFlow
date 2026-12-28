@@ -37,6 +37,10 @@ echo "[win-portable] 3/6 official plugins (.fyp)"
 for plugin in markdown excel email offlinepython webkiosk; do
   node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
 done
+# Publisher signing (fleet-protocol.md §5): writes <archive>.sig.json sidecars and refreshes
+# the .fyp.sha256 sidecars AFTER signing. Fails loudly without the key; local devs may set
+# PLUGIN_SIGNING=off to skip.
+scripts/sign-official-plugins.sh
 
 echo "[win-portable] 4/6 shaded app JAR (SPA baked in)"
 ./mvnw -B -pl FengYu package -DskipTests
@@ -54,7 +58,8 @@ for plugin_dir in OfficialPlugins/plugin-*/dist; do
   for archive in "${plugin_dir}"/*-"${VERSION}".fyp; do
     test -f "$archive" || { echo "no ${VERSION} .fyp in ${plugin_dir}" >&2; exit 1; }
     test -f "${archive}.sha256" || { echo "missing sidecar: ${archive}.sha256" >&2; exit 1; }
-    cp "$archive" "${archive}.sha256" desktop/electron/resources/binaries/plugins/
+    test -f "${archive}.sig.json" || { echo "missing signature sidecar: ${archive}.sig.json (run scripts/sign-official-plugins.sh, or PLUGIN_SIGNING=off for local dev)" >&2; exit 1; }
+    cp "$archive" "${archive}.sha256" "${archive}.sig.json" desktop/electron/resources/binaries/plugins/
   done
 done
 # jlink cannot cross-target Windows from macOS; bundle the stock Temurin Windows x64

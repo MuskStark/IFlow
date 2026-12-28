@@ -34,7 +34,7 @@ const (
 
 // serverVersion is the fleet server version reported by /api/admin/health; it
 // follows the FengYu app release line and is bumped with app releases.
-const serverVersion = "4.0.8"
+const serverVersion = "4.0.9"
 
 // handleHealth implements GET /api/admin/health: server state for the console,
 // allowed even during the first-run password gate. The MAC key is exposed only as

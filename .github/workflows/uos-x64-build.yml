@@ -109,6 +109,22 @@ jobs:
             node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
           done
 
+      # Publisher signing (fleet-protocol.md §5): official .fyp packages and the app
+      # portable zip must carry the Ed25519 signature the terminal verifies. The secret
+      # decodes to a temp PEM pointed at via PLUGIN_PUBLISHER_KEY; never echo it.
+      - name: Decode publisher signing key
+        env:
+          PLUGIN_PUBLISHER_KEY_B64: ${{ secrets.PLUGIN_PUBLISHER_KEY_B64 }}
+        run: |
+          test -n "$PLUGIN_PUBLISHER_KEY_B64" \
+            || { echo "secret PLUGIN_PUBLISHER_KEY_B64 is not set" >&2; exit 1; }
+          publisher_key="${RUNNER_TEMP}/iflow-publisher.pem"
+          printf '%s' "$PLUGIN_PUBLISHER_KEY_B64" | base64 --decode > "$publisher_key"
+          echo "PLUGIN_PUBLISHER_KEY=$publisher_key" >> "$GITHUB_ENV"
+
+      - name: Sign official plugins (Ed25519 publisher key)
+        run: scripts/sign-official-plugins.sh
+
       - name: Build sealed shaded JAR
         run: |
           ./mvnw -B -am package -Drevision="${{ steps.version.outputs.version }}" -DskipTests -pl FengYu
@@ -145,7 +161,7 @@ jobs:
           cp "FengYu/target/FengYu-${{ steps.version.outputs.version }}.jar" desktop/electron/resources/binaries/FengYu.jar
           for plugin_dir in OfficialPlugins/plugin-*/dist; do
             for archive in "${plugin_dir}"/*-"${{ steps.version.outputs.version }}".fyp; do
-              cp "$archive" "${archive}.sha256" desktop/electron/resources/binaries/plugins/
+              cp "$archive" "${archive}.sha256" "${archive}.sig.json" desktop/electron/resources/binaries/plugins/
             done
           done
 
@@ -180,6 +196,12 @@ jobs:
             ../dist-electron-uos-portable/linux-unpacked \
             ../dist-electron-uos-portable \
             "${{ steps.version.outputs.version }}"
+          # Sign the portable zip as a fleet `app` package (fleet-protocol.md §5.2): writes
+          # <zip>.sig.json next to it and refreshes the .zip.sha256 sidecar in place.
+          # (cwd is desktop/electron — hence the ../.. repo-root prefix.)
+          for portable_zip in ../dist-electron-uos-portable/iFlow-UOS-*-"${{ steps.version.outputs.version }}"-linux-*-portable.zip; do
+            ../../scripts/sign-release-package.sh "$portable_zip"
+          done
 
       - name: Collect artifacts
         env:
@@ -193,6 +215,8 @@ jobs:
           # collects its arm64 zip instead of pretending everything is x64.
           cp desktop/dist-electron-uos-portable/iFlow-UOS-*-linux-${ARCH}-portable.zip out/
           cp desktop/dist-electron-uos-portable/iFlow-UOS-*-linux-${ARCH}-portable.zip.sha256 out/
+          # The publisher signature sidecar the console/fleet uploader needs (§5.2).
+          cp desktop/dist-electron-uos-portable/iFlow-UOS-*-linux-${ARCH}-portable.zip.sig.json out/
           # The installer also ships as a standalone artifact (it sits inside the zip root too).
           cp desktop/electron/scripts/install.sh out/install.sh
           (cd out && sha256sum * > SHA256SUMS.txt)

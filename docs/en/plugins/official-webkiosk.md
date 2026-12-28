@@ -1,6 +1,6 @@
 ---
 title: Official Plugin — Web Kiosk
-description: Walkthrough of fan.summer.webkiosk (v4.0.8) — a pure-UI official plugin that keeps a web dashboard on an unattended fullscreen display of the iFlow desktop app — the app's own kiosk window with a persistent login profile, a memory guard that reloads leaking pages before they die, and a relaunch watchdog. The plugin additionally ships its own on-page UI (monitoring panel, zoom badge and an auto-enter step list) through a page injection. Display only, no AI tools, not browser automation.
+description: Walkthrough of fan.summer.webkiosk (v4.0.9) — a pure-UI official plugin that keeps a web dashboard on an unattended fullscreen display of the iFlow desktop app — the app's own kiosk window with a persistent login profile, a memory guard that reloads leaking pages before they die, and a relaunch watchdog. The plugin additionally ships its own on-page UI (monitoring panel, zoom badge and an auto-enter step list) through a page injection. Display only, no AI tools, not browser automation.
 lang: en
 ---
 
@@ -26,7 +26,7 @@ Plugin pages run in a sandboxed iframe locked down by `default-src 'self'`, and 
   "schemaVersion": 2,
   "id": "fan.summer.webkiosk",
   "name": "Web Kiosk",
-  "version": "4.0.8",
+  "version": "4.0.9",
   "engines": { "fengyu": ">=4.0.0-rc.2 <5.0.0" },
   "category": "network",
   "ui": { "entry": "ui/index.html" },

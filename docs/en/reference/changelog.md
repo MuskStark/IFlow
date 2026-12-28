@@ -12,11 +12,55 @@ this page is generated from it on every docs build (see
 CHANGELOG.md instead.
 
 ::: tip Latest release
-**v4.0.8** — 2026-12-18 ·
-[GitHub release](https://github.com/MuskStark/IFlow/releases/tag/v4.0.8)
+**v4.0.9** — 2026-12-28 ·
+[GitHub release](https://github.com/MuskStark/IFlow/releases/tag/v4.0.9)
 :::
 
 ---
+
+## [4.0.9] — 2026-12-28
+
+### ✨ Added
+- **Remote plugin updates over the control-center fleet channel.** The license server can now
+  host a signed plugin library and roll plugin packages out to managed terminals: uploads are
+  `.fyp` packages verified server-side against Ed25519 publisher trust anchors
+  (`<data-dir>/publishers/*.pem` — a server with no publishers accepts no uploads), and the
+  terminal installs a package only after re-verifying its SHA-256, its signature and the
+  publisher's id namespace against the host-bundled `trusted-publishers.json` plus the operator
+  overlay `trusted-plugin-publishers.json`. Versions must be **strictly newer** than what the
+  terminal already runs — the server refuses to queue a same-or-older push (targets are marked
+  不符合条件 / not-eligible) and the terminal agent additionally answers `not-newer`, because the
+  host's bundled-plugin seeder would revert an older install on the next start.
+- **Remote app updates for portable installs (Windows portable and UOS user-directory
+  portable).** A new `app` package kind carries the portable update archive; the terminal agent
+  streams it down from the server into `<runtimeRoot>/fleet/downloads/`, verifies the SHA-256
+  and the signature (the `app` publisher namespace), checks eligibility (user-dir install,
+  matching platform and architecture — system installs answer `manual-required`), and then hands
+  the verified file to the Electron shell through two new backend-only bridge ops:
+  `app_restart` (graceful quit + relaunch of the same executable) and `app_update_apply`
+  (path-confined to the fleet downloads directory, re-verified by the shell, then the existing
+  portable apply pipeline arms and the app relaunches into the new version). While an update is
+  armed the agent pauses all fleet traffic until the restarted process takes over.
+- **Server-side signature verification and rollout eligibility preview.** Rollout creation
+  validates package signatures, target platform/architecture and per-target version
+  monotonicity up front; a dry-run preview endpoint (`POST /api/admin/rollouts/preview`) reports
+  per-terminal eligibility before anything is queued, and per-target states are tracked through
+  应用中/已安装/不符合条件/需人工处理/失败 (applying / installed / not-eligible / manual / failed)
+  as terminal acks and later check-ins arrive.
+- **Management console updates.** The updates area gained a signed-package library with an
+  upload wizard (signature and filename validation, kind-specific errors), the rollout wizard
+  with the eligibility preview, and progress chips that surface per-target rollout states on
+  both the rollouts list and the terminal detail page.
+
+### 📝 Notes
+- Remote app updates stay limited to **Windows portable and UOS user-directory portable**
+  installs; deb / NSIS / AppImage system installs and the Lite edition report
+  需人工处理 (manual update required), as do OS-level restarts and control-center program
+  updates. Terminals already deployed on 4.0.8 must be upgraded to 4.0.9 **once by hand** before
+  remote app updates work (their trust store predates the baked `iflow-publisher-2026` key);
+  remote *plugin* pushes to those terminals can be unlocked without a rebuild by copying the
+  operator overlay `trusted-plugin-publishers.json` into the terminal's `.fengyu` runtime
+  directory.
 
 ## [4.0.8] — 2026-12-18
 

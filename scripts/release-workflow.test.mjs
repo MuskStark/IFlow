@@ -11,6 +11,13 @@ const uosBuilderConfig = readFileSync(new URL('../desktop/electron/electron-buil
 const uosDebPostInstall = readFileSync(new URL('../desktop/electron/scripts/uos-deb-postinstall.sh', import.meta.url), 'utf8')
 const afterPackScript = readFileSync(new URL('../desktop/electron/scripts/after-pack.cjs', import.meta.url), 'utf8')
 const packageUosPortable = readFileSync(new URL('../desktop/electron/scripts/package-uos-portable.sh', import.meta.url), 'utf8')
+const windowsPortableWorkflow = readFileSync(new URL('../.github/workflows/windows-portable-build.yml', import.meta.url), 'utf8')
+const windowsPortableBuildRuntime = windowsPortableWorkflow.slice(
+  windowsPortableWorkflow.indexOf('\n  build-runtime:'),
+  windowsPortableWorkflow.indexOf('\n  windows-desktop:'),
+)
+const signOfficialPlugins = readFileSync(new URL('./sign-official-plugins.sh', import.meta.url), 'utf8')
+const signReleasePackage = readFileSync(new URL('./sign-release-package.sh', import.meta.url), 'utf8')
 const installSh = readFileSync(new URL('../desktop/electron/scripts/install.sh', import.meta.url), 'utf8')
 const rootPom = readFileSync(new URL('../pom.xml', import.meta.url), 'utf8')
 const mavenConfig = readFileSync(new URL('../.mvn/maven.config', import.meta.url), 'utf8')
@@ -335,21 +342,101 @@ test('electron-builder bundles the FengYu jar + plugins as extraResources', () =
   assert.match(builderConfig, /from: resources\/binaries\/plugins/)
 })
 
-test('keeps official plugin checksum sidecars through staging and shared artifacts', () => {
+test('keeps official plugin checksum + signature sidecars through staging and shared artifacts', () => {
   assert.match(buildRuntimeJob, /test -f "\$archive\.sha256"/)
-  assert.match(buildRuntimeJob, /cp "\$archive" "\$archive\.sha256" staging\/plugins\//)
-  assert.match(buildRuntimeJob, /staging\/plugins\/\*\.fyp\s+staging\/plugins\/\*\.fyp\.sha256/)
+  assert.match(buildRuntimeJob, /test -f "\$archive\.sig\.json"/)
+  assert.match(buildRuntimeJob, /cp "\$archive" "\$archive\.sha256" "\$archive\.sig\.json" staging\/plugins\//)
+  assert.match(buildRuntimeJob, /staging\/plugins\/\*\.fyp\s+staging\/plugins\/\*\.fyp\.sha256\s+staging\/plugins\/\*\.fyp\.sig\.json/)
+  assert.match(windowsPortableBuildRuntime, /cp "\$archive" "\$archive\.sha256" "\$archive\.sig\.json" staging\/plugins\//)
 })
 
-test('keeps official plugin checksum sidecars in Web and desktop assembly', () => {
-  assert.match(webJob, /cp inputs\/\*\.fyp inputs\/\*\.fyp\.sha256 out\/plugins\//)
-  assert.match(desktopJob, /cp inputs\/\*\.fyp inputs\/\*\.fyp\.sha256 desktop\/electron\/resources\/binaries\/plugins\//)
+test('keeps official plugin checksum + signature sidecars in Web and desktop assembly', () => {
+  assert.match(webJob, /cp inputs\/\*\.fyp inputs\/\*\.fyp\.sha256 inputs\/\*\.fyp\.sig\.json out\/plugins\//)
+  assert.match(desktopJob, /cp inputs\/\*\.fyp inputs\/\*\.fyp\.sha256 inputs\/\*\.fyp\.sig\.json desktop\/electron\/resources\/binaries\/plugins\//)
   assert.match(packageWebRelease, /OFFICIAL_PLUGINS=\(markdown excel email offlinepython webkiosk\)/)
   assert.match(packageWebRelease, /sha256sum -c/)
   assert.match(packageWebRelease, /shasum -a 256 -c/)
   assert.match(packageWebRelease, /cp "\$\{archives\[0\]\}" "\$\{archives\[0\]\}\.sha256" "\$DEST\/plugins\/"/)
+  assert.match(packageWebRelease, /cp "\$\{archives\[0\]\}\.sig\.json" "\$DEST\/plugins\/"/)
   assert.match(testWebRelease, /sha256sum -c/)
   assert.match(testWebRelease, /shasum -a 256 -c/)
+})
+
+test('official plugins are publisher-signed after the build in every release pipeline', () => {
+  // fleet-protocol.md §5: official .fyp packages ship with the Ed25519 publisher
+  // signature; the terminal refuses to install a signed package whose keyId is not
+  // anchored. Each release-packing pipeline must decode the PLUGIN_PUBLISHER_KEY_B64
+  // secret and run scripts/sign-official-plugins.sh AFTER the plugin builds and BEFORE
+  // the sidecars are staged (the sign script refreshes .sha256 after signing).
+  const pipelines = [
+    ['fengyu-release.yml build-runtime', buildRuntimeJob, 'Stage official .fyp packages'],
+    ['windows-portable-build.yml build-runtime', windowsPortableBuildRuntime, 'Stage official .fyp packages'],
+    ['uos-x64-build.yml', uosWorkflow, 'Stage runtime resources'],
+  ]
+  for (const [name, job, stageMarker] of pipelines) {
+    const decode = job.indexOf('PLUGIN_PUBLISHER_KEY_B64')
+    const sign = job.indexOf('scripts/sign-official-plugins.sh')
+    assert.notEqual(decode, -1, `${name} must decode the publisher signing key secret`)
+    assert.notEqual(sign, -1, `${name} must run scripts/sign-official-plugins.sh`)
+    const build = job.indexOf('Build official plugins')
+    assert.ok(build < sign, `${name} must sign AFTER the plugin builds`)
+    const stage = job.indexOf(stageMarker)
+    assert.ok(sign < stage, `${name} must sign BEFORE the .fyp sidecars are staged`)
+    assert.doesNotMatch(job, /PLUGIN_SIGNING[=:]\s*['"]?off/, `${name} must never disable signing`)
+  }
+})
+
+test('sign-official-plugins.sh signs via fengyu sign and refreshes checksums afterwards', () => {
+  // Sidecar ordering contract: the .sha256 sidecar MUST be recomputed AFTER signing —
+  // the host seeder verifies it and skips a package whose sidecar does not match the
+  // shipped bytes. The signature sidecar <archive>.sig.json is written by
+  // `fengyu sign` NEXT TO the archive (the archive bytes themselves are not modified).
+  const cli = signOfficialPlugins.indexOf('toolchain/cli/bin/fengyu.mjs')
+  const signCall = signOfficialPlugins.indexOf('"$CLI" sign "$archive"')
+  const shaRewrite = signOfficialPlugins.indexOf("'%s  %s\\n'")
+  assert.notEqual(cli, -1, 'must invoke the repo plugin CLI')
+  assert.ok(signCall > cli, 'must call `fengyu sign` on each dist archive')
+  assert.ok(shaRewrite > signCall, 'must rewrite the .sha256 sidecar AFTER fengyu sign')
+  assert.match(signOfficialPlugins, /PLUGIN_PUBLISHER_KEY:-release\/publisher\/iflow-publisher-2026\.pem/)
+  assert.match(signOfficialPlugins, /PLUGIN_PUBLISHER_KEY_ID:-iflow-publisher-2026/)
+  assert.match(signOfficialPlugins, /PLUGIN_SIGNING=off/)
+  assert.match(signOfficialPlugins, /no official plugin \.fyp archives found/)
+})
+
+test('sign-release-package.sh emits the fengyu-sign sidecar format and refreshes the digest', () => {
+  // Fleet `app` packages (fleet-protocol.md §5.2) carry the same JSON sidecar shape the
+  // plugin signer produces: base64 Ed25519 over the EXACT file bytes + the sha256 hex.
+  // `fengyu sign` only accepts .fyp, so this script signs with `openssl pkeyutl -rawin`
+  // and must self-verify before writing anything next to the package.
+  assert.match(signReleasePackage, /pkeyutl -sign -inkey "\$KEY_PATH" -rawin/)
+  assert.match(signReleasePackage, /"algorithm": "Ed25519"/)
+  assert.match(signReleasePackage, /"keyId": "%s"/)
+  assert.match(signReleasePackage, /"sha256": "%s"/)
+  assert.match(signReleasePackage, /"signature": "%s"/)
+  assert.match(signReleasePackage, /pkeyutl -verify -pubin -inkey "\$work\/pub\.pem" -rawin/)
+  assert.ok(
+    signReleasePackage.indexOf('"%s  %s\\n\' "$hash"') !== -1
+      || /printf '%s  %s\\n' "\$hash".*\$\{FILE\}\.sha256/.test(signReleasePackage),
+    'must rewrite the <file>.sha256 sidecar alongside the signature',
+  )
+  assert.match(signReleasePackage, /PLUGIN_PUBLISHER_KEY:-release\/publisher\/iflow-publisher-2026\.pem/)
+  assert.match(signReleasePackage, /PLUGIN_SIGNING=off/)
+})
+
+test('the UOS portable zip is signed as a fleet app package in both CI entry points', () => {
+  // Both CI entry points produce iFlow-UOS-<version>-linux-<arch>-portable.zip via
+  // package-uos-portable.sh; that zip is the fleet `app` package (§5.2) and must carry
+  // the publisher signature next to it when it leaves the builder.
+  for (const [name, text] of [['uos-x64-build.yml', uosWorkflow], ['fengyu-release.yml desktop job', desktopJob]]) {
+    const decode = text.indexOf('PLUGIN_PUBLISHER_KEY_B64')
+    const sign = text.indexOf('scripts/sign-release-package.sh')
+    assert.notEqual(decode, -1, `${name} must decode the publisher signing key secret`)
+    assert.notEqual(sign, -1, `${name} must sign the portable zip with sign-release-package.sh`)
+    const portable = text.indexOf('package-uos-portable.sh')
+    assert.ok(portable < sign, `${name} must sign AFTER the portable zip is assembled`)
+    assert.match(text, /portable\.zip\.sig\.json|dist-electron-uos-portable\/iFlow-UOS-.*portable\.zip/, `${name} stages the signed zip`)
+  }
+  assert.match(uosWorkflow, /iFlow-UOS-\*-linux-\$\{ARCH\}-portable\.zip\.sig\.json out\//)
 })
 
 test('end-to-end smoke stages official plugin checksum sidecars', () => {

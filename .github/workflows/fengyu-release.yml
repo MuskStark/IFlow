@@ -200,13 +200,32 @@ jobs:
             node toolchain/cli/bin/fengyu.mjs build "OfficialPlugins/plugin-$plugin"
           done
 
+      # Publisher signing (fleet-protocol.md §5): every official .fyp must carry the
+      # Ed25519 signature the terminal verifies on install. The secret decodes to a temp
+      # PEM; the sign script writes <archive>.sig.json sidecars and refreshes the
+      # .fyp.sha256 sidecars AFTER signing. Never echo the decoded key.
+      - name: Decode publisher signing key
+        env:
+          PLUGIN_PUBLISHER_KEY_B64: ${{ secrets.PLUGIN_PUBLISHER_KEY_B64 }}
+        run: |
+          test -n "$PLUGIN_PUBLISHER_KEY_B64" \
+            || { echo "secret PLUGIN_PUBLISHER_KEY_B64 is not set" >&2; exit 1; }
+          publisher_key="${RUNNER_TEMP}/iflow-publisher.pem"
+          printf '%s' "$PLUGIN_PUBLISHER_KEY_B64" | base64 --decode > "$publisher_key"
+          echo "PLUGIN_PUBLISHER_KEY=$publisher_key" >> "$GITHUB_ENV"
+
+      - name: Sign official plugins (Ed25519 publisher key)
+        run: scripts/sign-official-plugins.sh
+
       - name: Stage official .fyp packages and SHA-256 sidecars
         run: |
           mkdir -p staging/plugins
           for archive in OfficialPlugins/plugin-*/dist/*.fyp; do
             test -f "$archive.sha256" \
               || { echo "Missing required checksum sidecar: $archive.sha256"; exit 1; }
-            cp "$archive" "$archive.sha256" staging/plugins/
+            test -f "$archive.sig.json" \
+              || { echo "Missing required publisher signature sidecar: $archive.sig.json"; exit 1; }
+            cp "$archive" "$archive.sha256" "$archive.sig.json" staging/plugins/
           done
           ls -la staging/plugins/
 
@@ -243,6 +262,7 @@ jobs:
           path: |
             staging/plugins/*.fyp
             staging/plugins/*.fyp.sha256
+            staging/plugins/*.fyp.sig.json
           if-no-files-found: error
 
       - name: Upload frontend dist
@@ -284,7 +304,7 @@ jobs:
         run: |
           mkdir -p out/plugins
           cp inputs/iFlow.jar out/iFlow.jar
-          cp inputs/*.fyp inputs/*.fyp.sha256 out/plugins/
+          cp inputs/*.fyp inputs/*.fyp.sha256 inputs/*.fyp.sig.json out/plugins/
           scripts/package-web-release.sh "$VERSION" out/iFlow.jar out/plugins out
 
       - name: Smoke-test the Web archive
@@ -429,7 +449,7 @@ jobs:
         run: |
           mkdir -p desktop/electron/resources/binaries/plugins
           cp inputs/iFlow.jar desktop/electron/resources/binaries/FengYu.jar
-          cp inputs/*.fyp inputs/*.fyp.sha256 desktop/electron/resources/binaries/plugins/
+          cp inputs/*.fyp inputs/*.fyp.sha256 inputs/*.fyp.sig.json desktop/electron/resources/binaries/plugins/
           ls -R desktop/electron/resources/binaries
 
       - name: Run Electron launch E2E (Linux)
@@ -509,6 +529,20 @@ jobs:
       # ship on the release itself: the in-app updater's GitHub fallback (no store api-base)
       # downloads iFlow-UOS-<version>-linux-x64-portable.zip plus its SHA256SUMS.txt digest
       # source from this release's assets.
+      # Publisher signing for the fleet app package below (fleet-protocol.md §5.2): the
+      # UOS portable zip is an `app`-kind package the terminal verifies against the
+      # bundled publisher key. The secret decodes to a temp PEM; never echo it.
+      - name: Decode publisher signing key
+        if: runner.os == 'Linux'
+        env:
+          PLUGIN_PUBLISHER_KEY_B64: ${{ secrets.PLUGIN_PUBLISHER_KEY_B64 }}
+        run: |
+          test -n "$PLUGIN_PUBLISHER_KEY_B64" \
+            || { echo "secret PLUGIN_PUBLISHER_KEY_B64 is not set" >&2; exit 1; }
+          publisher_key="${RUNNER_TEMP}/iflow-publisher.pem"
+          printf '%s' "$PLUGIN_PUBLISHER_KEY_B64" | base64 --decode > "$publisher_key"
+          echo "PLUGIN_PUBLISHER_KEY=$publisher_key" >> "$GITHUB_ENV"
+
       - name: Build Electron bundle (UOS portable)
         if: runner.os == 'Linux'
         working-directory: desktop/electron
@@ -527,6 +561,11 @@ jobs:
           # .zip.sha256 sidecar into the same dir, so the uploaded
           # desktop/dist-electron-uos-portable/** artifact carries zip + sidecar + installer.
           cp scripts/install.sh ../dist-electron-uos-portable/install.sh
+          # Sign the portable zip as an `app` package (fleet-protocol.md §5.2): writes
+          # <zip>.sig.json next to it and refreshes the .zip.sha256 sidecar in place.
+          for portable_zip in ../dist-electron-uos-portable/iFlow-UOS-*-"$FENGYU_RELEASE_VERSION"-linux-*-portable.zip; do
+            ../../scripts/sign-release-package.sh "$portable_zip"
+          done
 
       - name: Upload desktop bundles
         uses: actions/upload-artifact@v4

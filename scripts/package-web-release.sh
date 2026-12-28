@@ -11,8 +11,10 @@
 #   <OUTPUT_DIR>/iFlow-<VERSION>-web.zip
 #   <OUTPUT_DIR>/iFlow-<VERSION>-web.tar.gz
 # Both contain: iFlow.jar, run.sh (executable), run.bat, README.md,
-#               plugins/*.fyp, and plugins/*.fyp.sha256
+#               plugins/*.fyp, plugins/*.fyp.sha256, and plugins/*.fyp.sig.json
 # Fails unless all five official plugin IDs and valid checksum sidecars are present.
+# Publisher signature sidecars (<archive>.sig.json) are required unless PLUGIN_SIGNING=off
+# (local dev escape; release pipelines always sign — see scripts/sign-official-plugins.sh).
 set -euo pipefail
 
 # Single source of truth for which official plugins ship in the portable Web bundle. This set
@@ -53,6 +55,7 @@ verify_sha256() {
 
 # Every official plugin and its checksum must be staged — and we copy ONLY these by explicit
 # glob, so a stray/old package in PLUGIN_DIR can never sneak into the release archive.
+PLUGIN_SIGNING="${PLUGIN_SIGNING:-on}"
 for id in "${OFFICIAL_PLUGINS[@]}"; do
   archives=("$PLUGIN_DIR"/fan.summer."$id"-*.fyp)
   [ -f "${archives[0]}" ] \
@@ -63,6 +66,11 @@ for id in "${OFFICIAL_PLUGINS[@]}"; do
     || { echo "FAIL: missing checksum sidecar ${archives[0]}.sha256" >&2; exit 1; }
   verify_sha256 "$PLUGIN_DIR" "$(basename "${archives[0]}.sha256")" \
     || { echo "FAIL: checksum mismatch for ${archives[0]}" >&2; exit 1; }
+  if [ "$PLUGIN_SIGNING" != "off" ] && [ ! -f "${archives[0]}.sig.json" ]; then
+    echo "FAIL: missing publisher signature sidecar ${archives[0]}.sig.json \
+(run scripts/sign-official-plugins.sh first, or set PLUGIN_SIGNING=off for local dev)" >&2
+    exit 1
+  fi
 done
 
 STAGE="$(mktemp -d)"
@@ -83,6 +91,11 @@ chmod +x "$DEST/run.sh"
 for id in "${OFFICIAL_PLUGINS[@]}"; do
   archives=("$PLUGIN_DIR"/fan.summer."$id"-*.fyp)
   cp "${archives[0]}" "${archives[0]}.sha256" "$DEST/plugins/"
+  # Publisher signature sidecar: ship it next to the .fyp so operators / the fleet console
+  # uploader can pick it up (plugin kind packages are uploaded with signature + keyId, §5.2).
+  if [ -f "${archives[0]}.sig.json" ]; then
+    cp "${archives[0]}.sig.json" "$DEST/plugins/"
+  fi
 done
 
 mkdir -p "$OUTPUT_DIR"

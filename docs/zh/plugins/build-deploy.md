@@ -58,3 +58,27 @@ node toolchain/cli/bin/fengyu.mjs build OfficialPlugins/plugin-offlinepython
 通过宿主插件市场 UI 或 `POST /api/plugin-packages/upload` 安装 `.fyp`（已弃用的
 `/api/plugin-market/upload` 别名仍会转发）。宿主会在注册前校验归档
 限制、路径、manifest、UI 入口和 Worker 结构。
+
+## 发布者签名
+
+官方 `.fyp` 包与 fleet `app` 包（便携版 zip）均使用生产 Ed25519 发布者密钥
+`iflow-publisher-2026` 签名。对应的公钥随宿主捆绑在
+`FengYu/src/main/resources/plugin/trusted-publishers.json`（namespaces 为 `fan.summer.`
+和 `app`）；运维可通过运行时根目录的 overlay 文件 `trusted-plugin-publishers.json`
+追加信任锚点。已部署的终端只信任捆绑密钥与该 overlay——信任锚点绝不通过 fleet
+通道下发，因此无法通过这些锚点校验的签名会在安装时被拒绝。
+
+- **签名插件** —— `scripts/sign-official-plugins.sh` 会为每个 `dist/*.fyp` 在旁边写入
+  `<archive>.sig.json`，并在签名之后刷新 `.sha256` sidecar（顺序很重要：seeder 会校验
+  checksum sidecar，过期则插件被跳过）。发布流水线自动执行；本地开发可用
+  `PLUGIN_SIGNING=off` 跳过签名。
+- **签名应用包** —— `scripts/sign-release-package.sh <zip>` 写出 `<zip>.sig.json`
+  （与插件相同的 sidecar 格式：`{algorithm, keyId, sha256, signature}` —— 对原始字节
+  的 base64 Ed25519 签名）以及 `<zip>.sha256`。本地构建的 Windows 便携版 zip 在上传到
+  fleet 控制台前必须用它签名。
+- **私钥** —— `release/publisher/iflow-publisher-2026.pem`（已 gitignore，权限 600）。
+  CI 通过 `PLUGIN_PUBLISHER_KEY_B64` Actions secret 注入。绝不提交、打印或外发。
+- **轮换** —— 生成新密钥（`openssl genpkey -algorithm ed25519`），把新公钥 PEM 作为新的
+  `keys[]` 条目加入 `trusted-publishers.json`（并放到 license 服务器
+  `<data-dir>/publishers/*.pem`），更新 secret，重建并重签，最后在旧密钥不再用于签名时
+  将其 key id 加入 `revokedKeys[]`。

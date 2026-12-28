@@ -9,6 +9,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -114,5 +115,33 @@ class FleetStateStoreTest {
         FleetStateStore.Session future = new FleetStateStore.Session("s", 10, Long.MAX_VALUE);
         assertFalse(past.active(Long.MAX_VALUE));
         assertTrue(future.active(1000L));
+    }
+
+    @Test
+    void updateInProgressFlagPersistsWhileTheProcessRuns() throws Exception {
+        FleetStateStore store = new FleetStateStore(temp);
+        store.setUpdateInProgress("pkg_app", "4.0.9", 1734000000000L);
+        assertEquals("pkg_app", store.updateInProgress().packageId());
+        assertEquals("4.0.9", store.updateInProgress().targetVersion());
+        // The flag must survive a crash of the backend process that armed the update,
+        // so the NEW state store reads it from disk before clearing it (§5.4).
+        com.fasterxml.jackson.databind.JsonNode persisted = FleetJson.mapper().readTree(
+                java.nio.file.Files.readString(temp.resolve("fleet").resolve("state.json")));
+        assertEquals("pkg_app", persisted.path("updateInProgress").path("packageId").asText());
+        assertEquals("4.0.9", persisted.path("updateInProgress").path("targetVersion").asText());
+    }
+
+    @Test
+    void updateInProgressFlagClearsOnTheNextStart() throws Exception {
+        FleetStateStore armed = new FleetStateStore(temp);
+        armed.setUpdateInProgress("pkg_app", "4.0.9", 1734000000000L);
+
+        // "Next start": the new process's state store loads the flag, clears it and
+        // persists the removal — scheduling resumes, no re-apply window remains.
+        FleetStateStore restarted = new FleetStateStore(temp);
+        assertNull(restarted.updateInProgress());
+        com.fasterxml.jackson.databind.JsonNode persisted = FleetJson.mapper().readTree(
+                java.nio.file.Files.readString(temp.resolve("fleet").resolve("state.json")));
+        assertFalse(persisted.has("updateInProgress"));
     }
 }

@@ -310,13 +310,14 @@ final class FleetStatusCollector {
     }
 
     /**
-     * {@code user-dir} for portable {@code java -jar} deployments that own their JAR
-     * ({@code fengyu.update.portable}), {@code system} for shell-managed installs — the
-     * same property {@code UpdateCheckService} uses to decide self-update ownership.
+     * {@code user-dir} for deployments that own their installation tree (portable
+     * {@code java -jar} runs via {@code fengyu.update.portable} — the same property
+     * {@code UpdateCheckService} uses to decide self-update ownership — and desktop
+     * portable extracts), {@code system} for shell-managed installs. The full detection
+     * (desktop markers, deb, AppImage) lives in {@link FleetRuntimeInfo#installType()}.
      */
     static String installType() {
-        return Boolean.parseBoolean(System.getProperty("fengyu.update.portable"))
-                ? "user-dir" : "system";
+        return FleetRuntimeInfo.detectInstallType();
     }
 
     /** The running build's version ({@code Implementation-Version}); "Dev" in classpath runs. */

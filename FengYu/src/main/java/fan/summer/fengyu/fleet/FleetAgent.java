@@ -5,6 +5,7 @@ import fan.summer.fengyu.log.LoggingLevelService;
 import fan.summer.fengyu.plugin.kiosk.PluginKioskService;
 import fan.summer.fengyu.plugin.market.PluginLifecycleOrchestrator;
 import fan.summer.fengyu.plugin.market.PluginPackageService;
+import fan.summer.fengyu.plugin.market.PluginTrustStore;
 import fan.summer.fengyu.plugin.runtime.PluginProcessManager;
 import fan.summer.fengyu.runtime.RuntimePaths;
 
@@ -55,6 +56,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
     private final PluginKioskService kiosk;
     private final LoggingLevelService logging;
     private final ObjectProvider<FleetShellBridge> shellProvider;
+    private final PluginTrustStore trustStore;
     private final String operatorEndpoint;
     private final String operatorKeyHex;
 
@@ -73,13 +75,14 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       PluginKioskService kiosk,
                       LoggingLevelService logging,
                       ObjectProvider<FleetShellBridge> shellProvider,
+                      PluginTrustStore trustStore,
                       @Value("${fengyu.fleet.endpoint:}") String endpoint,
                       @Value("${fengyu.fleet.key:}") String key,
                       @Value("${fengyu.fleet.tls-pin-sha256:}") String tlsPin,
                       @Value("${fengyu.fleet.check-interval-seconds:3600}") int checkIntervalSeconds,
                       @Value("${fengyu.fleet.session-poll-seconds:10}") int sessionPollSeconds,
                       @Value("${fengyu.fleet.name:}") String name) {
-        this(packages, processes, lifecycle, kiosk, logging, shellProvider,
+        this(packages, processes, lifecycle, kiosk, logging, shellProvider, trustStore,
                 endpoint, key, tlsPin, checkIntervalSeconds, sessionPollSeconds, name,
                 fan.summer.fengyu.license.FleetAccess.baked(), Clock.systemUTC(),
                 RuntimePaths.root());
@@ -92,6 +95,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       PluginKioskService kiosk,
                       LoggingLevelService logging,
                       ObjectProvider<FleetShellBridge> shellProvider,
+                      PluginTrustStore trustStore,
                       String operatorEndpoint, String operatorKeyHex, String tlsPin,
                       int checkIntervalSeconds, int sessionPollSeconds, String name,
                       fan.summer.fengyu.license.FleetAccess.Baked baked,
@@ -102,6 +106,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         this.kiosk = kiosk;
         this.logging = logging;
         this.shellProvider = shellProvider;
+        this.trustStore = trustStore;
         this.operatorEndpoint = operatorEndpoint;
         this.operatorKeyHex = operatorKeyHex;
         this.runtimeRoot = runtimeRoot.toAbsolutePath().normalize();
@@ -203,6 +208,15 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
 
     void tick() {
         try {
+            FleetStateStore.UpdateInProgress update = state.updateInProgress();
+            if (update != null) {
+                // §5.4: the shell armed an app update — pause ALL fleet traffic until the
+                // app restarts. The flag is cleared when the new process builds its
+                // FleetStateStore, so a crash-loop can never re-apply mid-restart.
+                log.info("Fleet checks paused: app update to {} is armed and awaiting the "
+                        + "restart", update.targetVersion());
+                return;
+            }
             checkIn();
             uploadSessionLogs();
         } catch (InterruptedException e) {
@@ -459,8 +473,10 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
 
     private FleetCommandExecutor executor() {
         return new FleetCommandExecutor(packages, lifecycle, kiosk, logging,
-                defaults, state, client, redactor, errors, shellBridge(),
-                runtimeRoot.resolve("fleet").resolve("packages"));
+                defaults, state, client, redactor, errors, shellBridge(), trustStore,
+                runtimeRoot.resolve("fleet").resolve("packages"),
+                runtimeRoot.resolve("fleet").resolve("downloads"),
+                FleetRuntimeInfo.detect());
     }
 
     private FleetShellBridge shellBridge() {

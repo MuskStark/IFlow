@@ -32,7 +32,12 @@ public class PluginTrustStore {
         this(RuntimePaths.root(), null);
     }
 
-    PluginTrustStore(Path runtimeRoot) {
+    /**
+     * A trust store bound to an explicit runtime root — the fleet agent (and its tests)
+     * pass the operator overlay location directly instead of the process-wide default.
+     * Loads the bundled anchors PLUS {@code <runtimeRoot>/trusted-plugin-publishers.json}.
+     */
+    public PluginTrustStore(Path runtimeRoot) {
         this(runtimeRoot, null);
     }
 
@@ -63,6 +68,46 @@ public class PluginTrustStore {
         if (hasSignature != hasKey) {
             throw new IllegalArgumentException("Plugin signature and keyId must be supplied together");
         }
+        return verifySignedBytes(archive, digest, manifest.id(), trust, signatureBase64, keyId);
+    }
+
+    /**
+     * Verifies an Ed25519 publisher signature over the EXACT bytes of an arbitrary file
+     * against a namespace token — the fleet app-update path (fleet-protocol.md §5.1/§5.4).
+     * Unlike {@link #verify} there is no plugin manifest: {@code namespace} is the subject
+     * being authorized — a plugin id (checked with the same dot-boundary prefix rule) or
+     * the special entry {@code "app"} that authorizes application update packages. The
+     * signature must be present; an absent one is a refusal, not an "unverified ok".
+     *
+     * @throws IllegalArgumentException on a revoked/malformed digest, revoked or unknown
+     *         key, unauthorized namespace, or a signature that does not verify
+     */
+    public Verification verifyBytes(Path data, String digestHex, String namespace,
+            String signatureBase64, String keyId) {
+        if (digestHex == null || !digestHex.matches("[0-9a-fA-F]{64}")) {
+            throw new IllegalArgumentException("A hex SHA-256 digest is required");
+        }
+        if (namespace == null || namespace.isBlank()) {
+            throw new IllegalArgumentException("A verification namespace is required");
+        }
+        if (signatureBase64 == null || signatureBase64.isBlank()
+                || keyId == null || keyId.isBlank()) {
+            throw new IllegalArgumentException("Signature and keyId must be supplied together");
+        }
+        TrustDocument trust = load();
+        for (RevokedPackage revoked : safe(trust.revokedPackages())) {
+            boolean sha = revoked.sha256() == null || revoked.sha256().equalsIgnoreCase(digestHex);
+            boolean id = revoked.id() == null || revoked.id().equals(namespace);
+            if (sha && id) {
+                throw new IllegalArgumentException("Package is revoked: " + namespace);
+            }
+        }
+        return verifySignedBytes(data, digestHex, namespace, trust, signatureBase64, keyId);
+    }
+
+    /** Shared trust-core: revoked-key check, key lookup, namespace rule, Ed25519 verify. */
+    private Verification verifySignedBytes(Path data, String digest, String namespace,
+            TrustDocument trust, String signatureBase64, String keyId) {
         if (safe(trust.revokedKeys()).contains(keyId)) {
             throw new IllegalArgumentException("Plugin publisher key is revoked: " + keyId);
         }
@@ -71,15 +116,16 @@ public class PluginTrustStore {
             .orElseThrow(() -> new IllegalArgumentException("Plugin publisher key is not trusted: " + keyId));
         // Dot boundary: a key authorized for `a.b` must not sign `a.bevil` — prefix matching
         // without the boundary lets one namespace shadow a sibling namespace (C3). A trailing
-        // dot in the stored prefix (e.g. "com.acme.") is accepted as the same boundary.
+        // dot in the stored prefix (e.g. "com.acme.") is accepted as the same boundary. The
+        // special namespace token "app" matches only an exact stored "app" entry.
         boolean namespaceAllowed = safe(publisher.namespaces()).stream()
             .map(prefix -> prefix != null && prefix.endsWith(".")
-                    ? prefix.substring(0, prefix.length() - 1) : prefix)
-            .anyMatch(prefix -> manifest.id().equals(prefix)
-                || (prefix != null && !prefix.isBlank() && manifest.id().startsWith(prefix + ".")));
+                ? prefix.substring(0, prefix.length() - 1) : prefix)
+            .anyMatch(prefix -> namespace.equals(prefix)
+                || (prefix != null && !prefix.isBlank() && namespace.startsWith(prefix + ".")));
         if (!namespaceAllowed) {
             throw new IllegalArgumentException("Publisher key " + keyId
-                + " is not authorized for plugin id " + manifest.id());
+                + " is not authorized for " + namespace);
         }
         try {
             byte[] publicKey = Base64.getDecoder().decode(stripPem(publisher.publicKey()));
@@ -87,7 +133,7 @@ public class PluginTrustStore {
             Signature verifier = Signature.getInstance("Ed25519");
             verifier.initVerify(KeyFactory.getInstance("Ed25519")
                 .generatePublic(new X509EncodedKeySpec(publicKey)));
-            try (InputStream input = Files.newInputStream(archive)) {
+            try (InputStream input = Files.newInputStream(data)) {
                 byte[] buffer = new byte[64 * 1024];
                 for (int count; (count = input.read(buffer)) >= 0;) verifier.update(buffer, 0, count);
             }

@@ -1,6 +1,12 @@
 {
-  "_comment": "Built-in plugin publisher trust anchors (Ed25519 public keys). Bundled EMPTY by design: production keys are injected at packaging time, or merged from the operator overlay trusted-plugin-publishers.json in the runtime root (.fengyu by default). A signed .fyp whose keyId is not anchored here (or in the overlay) fails publisher verification on install. Shape: keys[{id, publicKey(PEM), namespaces[]}], revokedKeys[keyId], revokedPackages[{id, version, sha256}].",
-  "keys": [],
+  "_comment": "Built-in plugin publisher trust anchors (Ed25519 public keys). The production publisher key (id iflow-publisher-2026) is bundled since 4.0.8: release pipelines sign every official .fyp with it (scripts/sign-official-plugins.sh) and it also authorizes fleet app-package updates via the special 'app' namespace. Additional keys can be merged from the operator overlay trusted-plugin-publishers.json in the runtime root (.fengyu by default); never distribute trust anchors over the fleet channel. A signed .fyp whose keyId is not anchored here (or in the overlay) fails publisher verification on install. Shape: keys[{id, publicKey(PEM), namespaces[]}] — namespaces use dot-boundary prefix matching, the entry 'app' authorizes application update packages. Also: revokedKeys[keyId], revokedPackages[{id, version, sha256}].",
+  "keys": [
+    {
+      "id": "iflow-publisher-2026",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqjieQ/X6OC6ebQoN7m8MZygayDHWpb+COB6/Eb2xwN4=\n-----END PUBLIC KEY-----\n",
+      "namespaces": ["fan.summer.", "app"]
+    }
+  ],
   "revokedKeys": [],
   "revokedPackages": []
 }

@@ -174,6 +174,77 @@ class FleetClientTest {
         assertFalse(FleetClient.pinMatches(null, sha));
     }
 
+    // ── app-package streaming (§5.4) ────────────────────────────────────────────
+
+    @Test
+    void appPackageStreamsToDiskWithinBoundedMemory() throws Exception {
+        // A 300 MB synthetic app package — ABOVE the 100 MB plugin cap, so this also proves
+        // the raised app cap — generated on the fly by the fake server, never held in
+        // memory in the test or the client under test.
+        byte[] chunk = new byte[32 * 1024];
+        java.util.Arrays.fill(chunk, (byte) 0x5A);
+        int repeats = 9600; // 300 MiB
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        for (int i = 0; i < repeats; i++) {
+            digest.update(chunk);
+        }
+        String sha = HexFormat.of().formatHex(digest.digest());
+        long totalSize = (long) chunk.length * repeats;
+        server.createContext("/v1/packages/pkg_stream", exchange -> {
+            exchange.getResponseHeaders().add("X-Package-Sha256", sha);
+            exchange.sendResponseHeaders(200, totalSize);
+            try (OutputStream out = exchange.getResponseBody()) {
+                for (int i = 0; i < repeats; i++) {
+                    out.write(chunk);
+                }
+            }
+        });
+
+        Runtime rt = Runtime.getRuntime();
+        long before = settledUsedHeap(rt);
+        Path target = temp.resolve("pkg_stream.pkg");
+        String declared = client.downloadPackage("pkg_stream", target,
+                FleetCommandExecutor.MAX_APP_PACKAGE_BYTES, java.time.Duration.ZERO);
+        long after = settledUsedHeap(rt);
+
+        assertEquals(sha, declared);
+        assertEquals(totalSize, Files.size(target));
+        assertTrue(after - before < 64L * 1024 * 1024,
+                "streaming must not buffer the archive in memory (heap grew by "
+                        + ((after - before) / (1024 * 1024)) + " MB)");
+    }
+
+    @Test
+    void downloadHonorsItsWallClockBudget() throws Exception {
+        packageBody.set(new byte[] {1});
+        packageSha.set("skip");
+        // A staged clock: the deadline is computed from tick 0, the request MAC uses
+        // tick 1, and the first read-loop check jumps to tick 10_000 — far past the
+        // 1 s budget, which must abort the streaming body.
+        long[] ticks = {0, 1, 10_000, 10_001};
+        java.util.concurrent.atomic.AtomicInteger tick = new java.util.concurrent.atomic.AtomicInteger();
+        FleetClient staged = new FleetClient(config,
+                () -> ticks[Math.min(tick.getAndIncrement(), ticks.length - 1)]);
+        IOException failure = assertThrows(IOException.class,
+                () -> staged.downloadPackage("pkg", temp.resolve("pkg.bin"), 1024 * 1024,
+                        java.time.Duration.ofSeconds(1)));
+        assertTrue(failure.getMessage().contains("time budget"));
+        assertFalse(Files.exists(temp.resolve("pkg.bin")));
+    }
+
+    /** Used heap after the collector has settled — the baseline for the streaming assert. */
+    private static long settledUsedHeap(Runtime rt) {
+        for (int i = 0; i < 3; i++) {
+            System.gc();
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return rt.totalMemory() - rt.freeMemory();
+    }
+
     private static String hmac(byte[] key, String message) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

@@ -1,36 +1,36 @@
 package fan.summer.fengyu.fleet;
 
-import java.util.Map;
+import java.nio.file.Path;
 
 /**
  * Extension point for the two fleet commands that need the DESKTOP SHELL
- * ({@code app.restart}, {@code update.apply} — fleet-protocol.md §2.3). The backend has no
- * backend→shell channel today: the only existing path is the plugin kiosk bridge
- * ({@code BrowserBridgeClient}), which is scoped to kiosk ops, and the plugin worker stdio
- * channel, which is per-plugin request/response. Neither can carry "restart the app" or
- * "apply the pending update" safely.
+ * ({@code app.restart}, {@code update.apply} — fleet-protocol.md §5.4/§5.5). The
+ * production implementation ({@link BrowserFleetShellBridge}) is registered only when the
+ * Electron browser-bridge env ({@code FENGYU_BROWSER_BRIDGE_PORT/TOKEN}) is present — i.e.
+ * the backend runs as the desktop sidecar. In plain {@code java -jar} mode no bean exists
+ * and the agent acks {@code error:"unsupported-by-shell"} for these commands.
  *
- * <p><b>Coordinator note:</b> to make these two commands real, add a small channel in the
- * Electron main process (e.g. extend the browser-bridge HTTP surface with
- * {@code app_restart}/{@code app_update} ops, or a dedicated loopback port + token like the
- * kiosk broker), then register an implementation of this interface as a Spring bean — the
- * fleet agent looks it up via {@code ObjectProvider} and delegates; without a bean the
- * agent acks {@code error:"unsupported-by-shell"} (restart) and
- * {@code error:"manual-required"} on system installs / {@code error:"unsupported-by-shell"}
- * on portable installs (update).
+ * <p>Both methods map the bridge envelope {@code {success, summary}} to outcomes:
+ * {@code null} on acceptance (the shell armed the job), else a short error code that
+ * becomes the ack {@code error} — {@code "manual-required"} when the shell reports an
+ * unsupported install type, {@code "unsupported-by-shell"} when the bridge itself is
+ * unreachable, {@code "failed"} for any other refusal.
  */
 public interface FleetShellBridge {
 
     /**
-     * Relaunches the whole application (shell-driven). Returns {@code null} on success or a
-     * short error code (e.g. {@code "restart-refused"}); the code becomes the ack {@code error}.
+     * Relaunches the whole application through the shell's {@code app_restart} op
+     * (§5.5: graceful quit + relaunch of the same executable). Returns {@code null} on
+     * acceptance or a short error code (the ack {@code error}).
      */
-    String restartApp();
+    String restart();
 
     /**
-     * Starts a shell-supported app update for portable/user-dir installs
-     * ({@code params}: {@code target}, {@code version}). Returns {@code null} when the
-     * update was started, else a short error code.
+     * Hands a verified app update archive to the shell's {@code app_update_apply} op
+     * (§5.5: {@code filePath} must be an absolute path under the backend runtime root's
+     * {@code fleet/downloads/} directory — the shell rejects anything else — and the shell
+     * re-verifies {@code sha256} before arming the portable update apply pipeline).
+     * Returns {@code null} when the job was armed, else a short error code.
      */
-    String applyUpdate(Map<String, Object> params);
+    String applyUpdate(Path filePath, String sha256, String version);
 }

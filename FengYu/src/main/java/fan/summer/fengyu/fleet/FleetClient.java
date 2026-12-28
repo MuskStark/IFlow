@@ -128,6 +128,19 @@ final class FleetClient {
      */
     String downloadPackage(String packageId, Path target, long maxBytes)
             throws IOException, InterruptedException {
+        return downloadPackage(packageId, target, maxBytes, Duration.ZERO);
+    }
+
+    /**
+     * Same, with a wall-clock budget for the whole streaming body (§5.4 safety: downloads
+     * are bounded by time AND size — the HTTP timeout only covers connect + headers, so a
+     * server trickling bytes forever would otherwise pin the fleet thread indefinitely).
+     * {@link Duration#ZERO} disables the budget (kept for the narrow existing callers).
+     */
+    String downloadPackage(String packageId, Path target, long maxBytes, Duration timeBudget)
+            throws IOException, InterruptedException {
+        long deadlineMillis = timeBudget.isZero()
+                ? 0 : clockMillis.getAsLong() + timeBudget.toMillis();
         HttpRequest request = authenticatedGet("/v1/packages/" + packageId);
         HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -147,6 +160,9 @@ final class FleetClient {
                     total += count;
                     if (total > maxBytes) {
                         throw new IOException("fleet package exceeds the " + maxBytes + " byte limit");
+                    }
+                    if (deadlineMillis > 0 && clockMillis.getAsLong() > deadlineMillis) {
+                        throw new IOException("fleet package download exceeded its time budget");
                     }
                     digest.update(buffer, 0, count);
                     out.write(buffer, 0, count);

@@ -35,6 +35,17 @@ final class FleetStateStore {
         }
     }
 
+    /**
+     * The armed-but-not-yet-applied app update (§5.4): set when the shell accepted
+     * {@code update.apply}, cleared at the next backend start. While set, the agent pauses
+     * all fleet traffic and refuses further {@code update.apply} commands
+     * ({@code shell-busy}) so a crash-loop can never re-apply the same archive.
+     */
+    record UpdateInProgress(String packageId, String targetVersion, long startedAt) {}
+
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(FleetStateStore.class);
+
     private final Path stateFile;
     private final Path acksFile;
     private final Object lock = new Object();
@@ -48,6 +59,7 @@ final class FleetStateStore {
     private Map<String, String> settingsStates = new LinkedHashMap<>();
     private Map<String, String> settingsValues = new LinkedHashMap<>();
     private Session session;
+    private UpdateInProgress updateInProgress;
     private List<AckEntry> acks = new ArrayList<>();
 
     FleetStateStore(Path runtimeRoot) {
@@ -55,6 +67,17 @@ final class FleetStateStore {
         this.stateFile = dir.resolve("state.json");
         this.acksFile = dir.resolve("acks.json");
         load();
+        // "Next start": the backend process that armed the update has ended (win or crash).
+        // The new process either runs the new version (the server's rollout derivation
+        // compares appVersion) or the apply failed — either way scheduling resumes and the
+        // crash-loop protection falls back to the command-level not-newer/acked-id gates.
+        UpdateInProgress stale = updateInProgress;
+        if (stale != null) {
+            updateInProgress = null;
+            save();
+            log.info("Fleet update-in-progress flag cleared at startup (armed target version "
+                    + "{} was never observed applying in this process)", stale.targetVersion());
+        }
     }
 
     // ── sequence ────────────────────────────────────────────────────────────────
@@ -167,6 +190,23 @@ final class FleetStateStore {
         }
     }
 
+    // ── app update in progress (§5.4) ───────────────────────────────────────────
+
+    /** The armed app update, or {@code null} once the backend restarted (or never armed). */
+    UpdateInProgress updateInProgress() {
+        synchronized (lock) {
+            return updateInProgress;
+        }
+    }
+
+    /** Persists the flag the moment the shell accepts the apply job. */
+    void setUpdateInProgress(String packageId, String targetVersion, long startedAt) {
+        synchronized (lock) {
+            this.updateInProgress = new UpdateInProgress(packageId, targetVersion, startedAt);
+            save();
+        }
+    }
+
     // ── acknowledgements ────────────────────────────────────────────────────────
 
     /** Whether this command id already has an acknowledgement (executed or pending). */
@@ -254,6 +294,12 @@ final class FleetStateStore {
             sessionNode.put("pollSeconds", session.pollSeconds());
             sessionNode.put("endsAt", session.endsAt());
         }
+        if (updateInProgress != null) {
+            ObjectNode updateNode = root.putObject("updateInProgress");
+            updateNode.put("packageId", updateInProgress.packageId());
+            updateNode.put("targetVersion", updateInProgress.targetVersion());
+            updateNode.put("startedAt", updateInProgress.startedAt());
+        }
         return root;
     }
 
@@ -297,6 +343,12 @@ final class FleetStateStore {
                 session = new Session(sessionNode.path("id").asText(),
                         sessionNode.path("pollSeconds").asInt(10),
                         sessionNode.path("endsAt").asLong(0));
+            }
+            JsonNode updateNode = state.get("updateInProgress");
+            if (updateNode != null && updateNode.isObject() && updateNode.hasNonNull("packageId")) {
+                updateInProgress = new UpdateInProgress(updateNode.path("packageId").asText(),
+                        updateNode.path("targetVersion").asText(""),
+                        updateNode.path("startedAt").asLong(0));
             }
         }
         ObjectNode ackRoot = (ObjectNode) readJson(acksFile);

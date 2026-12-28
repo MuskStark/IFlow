@@ -123,7 +123,7 @@ class FleetAgentLiveServerIT {
         fan.summer.fengyu.license.FleetAccess.Baked baked = new fan.summer.fengyu.license.FleetAccess.Baked(
                 BASE, HexFormat.of().parseHex(KEY_HEX), deviceId, machineCode);
         agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), logging,
-                null, "", "", "", 3600, 10, null,
+                null, null, "", "", "", 3600, 10, null,
                 baked, Clock.systemUTC(), runtime);
         // Settings seam is a fake host service: record every write (asserted below).
         agent.replaceDefaultsForTest(new FleetDefaults(new FleetDefaults.PlatformSettings() {
@@ -280,7 +280,7 @@ class FleetAgentLiveServerIT {
         byte[] wrong = new byte[32];
         RANDOM.nextBytes(wrong);
         String wrongHex = HexFormat.of().formatHex(wrong);
-        FleetAgent intruder = new FleetAgent(null, null, null, null, null, null,
+        FleetAgent intruder = new FleetAgent(null, null, null, null, null, null, null,
                 BASE, wrongHex, "", 3600, 10, null, null, Clock.systemUTC(),
                 Files.createTempDirectory(Path.of("target/fleet-it"), "intruder-"));
         intruder.replaceDefaultsForTest(new FleetDefaults(new FleetDefaults.PlatformSettings() {

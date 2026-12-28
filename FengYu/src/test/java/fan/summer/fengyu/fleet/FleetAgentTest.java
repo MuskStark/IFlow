@@ -70,7 +70,7 @@ class FleetAgentTest {
         settings = new HashMap<>();
         packages = new PluginPackageService(temp.resolve("plugins").toString());
         agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), null,
-                null, "http://127.0.0.1:" + port, KEY_HEX, "", 3600, 10, null,
+                null, null, "http://127.0.0.1:" + port, KEY_HEX, "", 3600, 10, null,
                 null, java.time.Clock.systemUTC(), temp.resolve("runtime"));
         defaults = new FleetDefaults(settingsSeam(), temp.resolve("runtime").resolve("plugin-data"));
         agent.replaceDefaultsForTest(defaults);
@@ -136,7 +136,7 @@ class FleetAgentTest {
 
     @Test
     void withoutEndpointOrKeyTheAgentIsFullyInert() {
-        FleetAgent inert = new FleetAgent(null, null, null, null, null, null,
+        FleetAgent inert = new FleetAgent(null, null, null, null, null, null, null,
                 "", "", "", 3600, 10, null, null, java.time.Clock.systemUTC(), temp);
         assertFalse(inert.isActive());
         assertFalse(inert.checkNow());
@@ -148,7 +148,7 @@ class FleetAgentTest {
     void licenseBakedValuesActivateTheAgent() {
         fan.summer.fengyu.license.FleetAccess.Baked baked = new fan.summer.fengyu.license.FleetAccess.Baked(
                 "https://fleet.baked.example", new byte[] {1}, "baked-device", "baked-mc");
-        FleetAgent active = new FleetAgent(null, null, null, null, null, null,
+        FleetAgent active = new FleetAgent(null, null, null, null, null, null, null,
                 "", "", "", 3600, 10, null, baked, java.time.Clock.systemUTC(), temp);
         assertTrue(active.isActive());
         assertEquals("https://fleet.baked.example", FleetConfig.of(
@@ -388,6 +388,23 @@ class FleetAgentTest {
                 "2026-12-18 10:00:00.001 INFO [main] fan.summer.App - quiet\n", StandardCharsets.UTF_8);
         agent.uploadSessionLogs();
         assertEquals(0, requests.size());
+    }
+
+    // ── app update pause (§5.4) ─────────────────────────────────────────────────
+
+    @Test
+    void fleetTrafficPausesWhileAnAppUpdateIsArmed() throws Exception {
+        agent.stateStore().setUpdateInProgress("pkg_app", "4.0.9", System.currentTimeMillis());
+        agent.tick();
+        assertEquals(0, requests.size(),
+                "an armed app update must pause check-ins until the restart");
+        // ...and the flag clears when the NEXT process builds its state store.
+        FleetStateStore restarted = new FleetStateStore(temp.resolve("runtime"));
+        assertNull(restarted.updateInProgress());
+        restarted.nextSeq(); // touch the store so the cleared flag is re-persisted
+        assertFalse(FleetJson.mapper().readTree(Files.readString(
+                temp.resolve("runtime").resolve("fleet").resolve("state.json")))
+                .has("updateInProgress"));
     }
 
     // ── helper ──────────────────────────────────────────────────────────────────

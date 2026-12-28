@@ -354,10 +354,11 @@ func TestPackageUploadDownloadAndRevoke(t *testing.T) {
 	h := newFleetHarness(t)
 	cookie := h.setupAdmin(t)
 	device := strings.Repeat("20", 64)
+	priv := h.addPublisher(t, "publisher-2026", "fan.summer.")
 
 	content := buildFyp(t, "fan.summer.excel", "Excel 拆分器", "4.0.8")
 	resp := h.uploadPackage(t, cookie, "plugin", "excel-4.0.8.fyp", content, map[string]string{
-		"signature": "ed25519-signature-blob", "keyId": "publisher-2026",
+		"signature": signBytes(priv, content), "keyId": "publisher-2026",
 	})
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(resp.Body)
@@ -374,8 +375,12 @@ func TestPackageUploadDownloadAndRevoke(t *testing.T) {
 	if pkg["name"] != "Excel 拆分器" || pkg["version"] != "4.0.8" {
 		t.Fatalf("manifest metadata not extracted: %+v", pkg)
 	}
-	if pkg["signature"] != "ed25519-signature-blob" || pkg["keyId"] != "publisher-2026" {
-		t.Fatalf("signature/keyId not stored verbatim: %+v", pkg)
+	// §5.1: the verified package carries the verifying key id + its namespaces.
+	if pkg["verified"] != true || pkg["keyId"] != "publisher-2026" || pkg["pluginId"] != "fan.summer.excel" {
+		t.Fatalf("verified metadata wrong: %+v", pkg)
+	}
+	if ns, _ := pkg["namespaces"].([]any); len(ns) != 1 || ns[0] != "fan.summer." {
+		t.Fatalf("stored namespaces = %v", ns)
 	}
 	if pkg["state"] != packageStatePublished || pkg["kind"] != "plugin" {
 		t.Fatalf("state/kind wrong: %+v", pkg)
@@ -434,11 +439,22 @@ func TestPackageUploadCap(t *testing.T) {
 func TestPackageUploadKindValidation(t *testing.T) {
 	h := newFleetHarness(t)
 	cookie := h.setupAdmin(t)
+	appKey := h.addPublisher(t, "app-pub", "app")
 	if resp := h.uploadPackage(t, cookie, "widget", "x.bin", []byte("x"), nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("bad kind status = %d, want 400", resp.StatusCode)
 	}
-	if resp := h.uploadPackage(t, cookie, "app", "app-4.0.9.exe", []byte("binary"), nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("app upload status = %d, want 200", resp.StatusCode)
+	// §5.2: app uploads must carry one of the pinned portable filenames.
+	if resp := h.uploadPackage(t, cookie, "app", "app-4.0.9.exe", []byte("binary"), map[string]string{
+		"signature": signBytes(appKey, []byte("binary")), "keyId": "app-pub",
+	}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unrecognised app filename status = %d, want 400", resp.StatusCode)
+	}
+	name := "iFlow-4.0.9-win-x64-portable.zip"
+	if resp := h.uploadPackage(t, cookie, "app", name, []byte("binary"), map[string]string{
+		"signature": signBytes(appKey, []byte("binary")), "keyId": "app-pub",
+	}); resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("portable app upload status = %d (%s)", resp.StatusCode, raw)
 	}
 }
 
@@ -462,9 +478,10 @@ func registerNTerminals(t *testing.T, h *fleetHarness, start, n int, group strin
 func TestRolloutBatchingWithFakeClock(t *testing.T) {
 	h := newFleetHarness(t)
 	cookie := h.setupAdmin(t)
+	priv := h.addPublisher(t, "ops", "fan.summer.")
 	ids := registerNTerminals(t, h, 0, 4, "lobby", "4.0.8")
 	content := buildFyp(t, "fan.summer.excel", "Excel", "4.0.9")
-	pkg := decodeAdminBody(t, h.uploadPackage(t, cookie, "plugin", "excel.fyp", content, nil))["package"].(map[string]any)
+	pkg := h.uploadSigned(t, cookie, "plugin", "excel.fyp", content, priv, "ops")
 
 	created := h.adminJSON(t, "POST", "/api/admin/rollouts", map[string]any{
 		"packageId": pkg["id"],
@@ -570,10 +587,11 @@ func TestRolloutBatchingWithFakeClock(t *testing.T) {
 func TestRolloutWindowAndTargets(t *testing.T) {
 	h := newFleetHarness(t)
 	cookie := h.setupAdmin(t)
+	priv := h.addPublisher(t, "ops", "fan.summer.")
 	ids := registerNTerminals(t, h, 0, 3, "lobby", "4.0.8")
 	registerNTerminals(t, h, 10, 2, "backoffice", "4.0.7")
 	content := buildFyp(t, "fan.summer.excel", "Excel", "4.0.9")
-	pkg := decodeAdminBody(t, h.uploadPackage(t, cookie, "plugin", "excel.fyp", content, nil))["package"].(map[string]any)
+	pkg := h.uploadSigned(t, cookie, "plugin", "excel.fyp", content, priv, "ops")
 
 	// Future window: nothing is delivered.
 	startAt := h.now.Add(2 * time.Hour).UnixMilli()

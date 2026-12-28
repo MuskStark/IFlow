@@ -232,17 +232,58 @@ function buildWorld() {
   ];
   let cmdSeq = 9100;
 
+  /* 发布者信任锚（§5.1）：console 展示用；/_mock/set-publishers 可清空以验证横幅 */
+  const DEFAULT_PUBLISHERS = [
+    { keyId: 'FY-PUB-7C', namespaces: ['fan.summer.', 'app'], fingerprint: 'sha256:3f9a1c77be5d0e2a4c6b8f01d2e35a67b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3' },
+  ];
+  const publishers = DEFAULT_PUBLISHERS.map((x) => ({ ...x }));
+
   /* 包库 */
   const packages = [
-    { id: 'pkg-email-313', kind: 'plugin', pluginId: 'fan.summer.email', name: '邮件中心', version: '3.1.3', size: 13421772, sha256: 'b3a2…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', uploadedBy: 'chen.xi', uploadedAt: NOW - 26 * H, state: 'published' },
-    { id: 'pkg-kiosk-250', kind: 'plugin', pluginId: 'fan.summer.webkiosk', name: '网页大屏', version: '2.5.0', size: 19293798, sha256: '9f21…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 50 * H, state: 'published' },
-    { id: 'pkg-excel-211', kind: 'plugin', pluginId: 'fan.summer.excel', name: 'Excel 拆分器', version: '2.1.1', size: 9332326, sha256: '1c88…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 74 * H, state: 'published' },
-    { id: 'pkg-md-102', kind: 'plugin', pluginId: 'fan.summer.markdown', name: 'Markdown', version: '1.0.2', size: 1887436, sha256: '77aa…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', uploadedBy: 'zhou.heng', uploadedAt: NOW - 30 * D, state: 'published' },
-    { id: 'pkg-py-104', kind: 'plugin', pluginId: 'fan.summer.offlinepython', name: '离线 Python', version: '1.0.4', size: 44138040, sha256: '40d1…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', uploadedBy: 'chen.xi', uploadedAt: NOW - 8 * D, state: 'published' },
-    { id: 'pkg-app-408-portable', kind: 'app', name: '智流平台应用（便携版）', version: '4.0.8', size: 100987699, sha256: 'aa19…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 3 * D, state: 'published' },
-    { id: 'pkg-app-408-win', kind: 'app', name: '智流平台应用（Windows 安装包）', version: '4.0.8', size: 92405659, sha256: 'bc33…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', uploadedBy: 'chen.xi', uploadedAt: NOW - 3 * D, state: 'published' },
-    { id: 'pkg-app-408-uos', kind: 'app', name: '智流平台应用（UOS 安装包）', version: '4.0.8', size: 95839846, sha256: 'dd02…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 3 * D, state: 'published' },
+    { id: 'pkg-email-313', kind: 'plugin', pluginId: 'fan.summer.email', name: '邮件中心', version: '3.1.3', size: 13421772, sha256: 'b3a2…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'chen.xi', uploadedAt: NOW - 26 * H, state: 'published' },
+    { id: 'pkg-kiosk-250', kind: 'plugin', pluginId: 'fan.summer.webkiosk', name: '网页大屏', version: '2.5.0', size: 19293798, sha256: '9f21…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 50 * H, state: 'published' },
+    { id: 'pkg-excel-211', kind: 'plugin', pluginId: 'fan.summer.excel', name: 'Excel 拆分器', version: '2.1.1', size: 9332326, sha256: '1c88…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 74 * H, state: 'published' },
+    { id: 'pkg-md-102', kind: 'plugin', pluginId: 'fan.summer.markdown', name: 'Markdown', version: '1.0.2', size: 1887436, sha256: '77aa…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'zhou.heng', uploadedAt: NOW - 30 * D, state: 'published' },
+    { id: 'pkg-py-104', kind: 'plugin', pluginId: 'fan.summer.offlinepython', name: '离线 Python', version: '1.0.4', size: 44138040, sha256: '40d1…', signature: 'MEUCIQ…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'chen.xi', uploadedAt: NOW - 8 * D, state: 'published' },
+    { id: 'pkg-app-408-portable', kind: 'app', name: 'iFlow-4.0.8-win-x64-portable', version: '4.0.8', platform: 'windows', arch: 'x64', size: 100987699, sha256: 'aa19…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 3 * D, state: 'published' },
+    { id: 'pkg-app-408-win', kind: 'app', name: '智流平台应用（Windows 安装包）', version: '4.0.8', platform: 'windows', arch: 'x64', size: 92405659, sha256: 'bc33…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'chen.xi', uploadedAt: NOW - 3 * D, state: 'published' },
+    { id: 'pkg-app-408-uos', kind: 'app', name: 'iFlow-UOS-4.0.8-linux-x64-portable', version: '4.0.8', platform: 'linux', arch: 'x64', size: 95839846, sha256: 'dd02…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'shen.zhiyuan', uploadedAt: NOW - 3 * D, state: 'published' },
+    { id: 'pkg-app-409-uos', kind: 'app', name: 'iFlow-UOS-4.0.9-linux-x64-portable', version: '4.0.9', platform: 'linux', arch: 'x64', size: 96889153, sha256: 'ee44…', signature: 'MEQCIB…', keyId: 'FY-PUB-7C', verified: true, uploadedBy: 'chen.xi', uploadedAt: NOW - 2 * H, state: 'published' },
   ];
+
+  /* §5.3 分发符合性（与服务器同一规则的前端 mock 版） */
+  function verNum(x) { return String(x || '').split(/[-+]/)[0].split('.').map((s) => parseInt(s, 10) || 0); }
+  function verLess(a, b) {
+    const aa = verNum(a), bb = verNum(b);
+    for (let i = 0; i < Math.max(aa.length, bb.length); i++) {
+      const x = aa[i] || 0, y = bb[i] || 0;
+      if (x !== y) return x < y;
+    }
+    return false;
+  }
+  function platformOf(os) {
+    const s = String(os || '').toLowerCase();
+    if (s.includes('windows')) return 'windows';
+    if (/uos|linux|deepin|kylin/.test(s)) return 'linux';
+    return '';
+  }
+  function archOf(arch) {
+    return { x86_64: 'x64', amd64: 'x64', x64: 'x64', arm64: 'arm64', aarch64: 'arm64' }[String(arch || '').toLowerCase()] || '';
+  }
+  function eligibilityOf(pkg, t, allowMissing) {
+    if (pkg.kind === 'app') {
+      if (t.installType !== 'user-dir') return 'system-install';
+      if (pkg.platform && platformOf(t.os) !== pkg.platform) return 'platform-mismatch';
+      if (pkg.arch && archOf(t.arch) !== pkg.arch) return 'arch-mismatch';
+      if (!t.appVersion || !verLess(t.appVersion, pkg.version)) return 'not-newer';
+      return null;
+    }
+    const meta = Object.values(PLUGINS).find((x) => x.id === pkg.pluginId);
+    const installed = t.modules.some((m) => m.id === pkg.pluginId);
+    if (!installed) return allowMissing ? null : 'plugin-missing';
+    if (!meta || !verLess(meta.version, pkg.version)) return 'not-newer';
+    return null;
+  }
 
   /* 分发任务 */
   const rollouts = {
@@ -264,6 +305,7 @@ function buildWorld() {
             { deviceId: 'FY-CX5001', name: '城西\u2011大堂终端\u201101', state: 'pending', detail: null },
             { deviceId: 'FY-CX5002', name: '城西\u2011大堂终端\u201102', state: 'pending', detail: null },
             { deviceId: 'FY-CX5003', name: '城西\u2011大堂终端\u201103', state: 'pending', detail: null },
+            { deviceId: 'FY-UG3006', name: '未分组\u2011终端\u201106', state: 'not-eligible', detail: 'not-newer' },
             { deviceId: 'FY-CX5004', name: '城西\u2011大堂终端\u201104', state: 'pending', detail: null },
           ],
         },
@@ -286,17 +328,18 @@ function buildWorld() {
       ],
     },
     '175': {
-      id: '175', packageId: 'pkg-app-408-portable', packageName: '智流平台应用（便携版）', packageVersion: '4.0.8', kind: 'app',
-      state: 'failed', createdAt: NOW - 3 * D,
+      id: '175', packageId: 'pkg-app-408-uos', packageName: 'iFlow-UOS-4.0.8-linux-x64-portable', packageVersion: '4.0.8', kind: 'app',
+      state: 'running', createdAt: NOW - 3 * D,
       window: { startAt: NOW - 3 * D, endAt: NOW - 3 * D + 2 * H },
       batches: [
         {
-          index: 0, count: 33, observeSeconds: 0, state: 'done',
+          index: 0, count: 33, observeSeconds: 0, state: 'delivered',
           terminals: [
             { deviceId: 'FY-BA1001', name: '滨海\u2011柜面终端\u201101', state: 'installed', detail: null },
-            { deviceId: 'FY-BA1005', name: '滨海\u2011柜面终端\u201105', state: 'failed', detail: '网络超时' },
-            { deviceId: 'FY-BA1011', name: '滨海\u2011柜面终端\u201111', state: 'failed', detail: '磁盘不足' },
-            { deviceId: 'FY-BA1007', name: '滨海\u2011柜面终端\u201107', state: 'manual', detail: '系统级安装' },
+            { deviceId: 'FY-BA1005', name: '滨海\u2011柜面终端\u201105', state: 'failed', detail: 'download-failed' },
+            { deviceId: 'FY-BA1011', name: '滨海\u2011柜面终端\u201111', state: 'applying', detail: null },
+            { deviceId: 'FY-BA1007', name: '滨海\u2011柜面终端\u201107', state: 'manual', detail: 'manual-required' },
+            { deviceId: 'FY-B2051', name: '门口迎宾屏\u201101', state: 'not-eligible', detail: 'system-install' },
           ],
         },
       ],
@@ -521,11 +564,17 @@ function buildWorld() {
 
   return {
     NOW, groups, terminals, byId, sessions, defaults, packages, rollouts, grants, bans,
+    publishers, DEFAULT_PUBLISHERS,
     commands, cmdSeq, auditSeed, auditTotal, auditPage, auditLive, audit, admins,
     overview, listTerminals, terminalDetail, logsFor, publicTerminal, statusFor,
+    eligibilityOf, verLess, platformOf, archOf,
     defaultsRevision: () => defaultsRevision,
     bumpDefaults: () => { defaultsRevision++; },
     setDefaults(d) { Object.assign(defaults.platform, d.platform || {}); Object.assign(defaults.plugins, d.plugins || {}); if (Array.isArray(d.locks)) defaults.locks = d.locks; },
+    setPublishers(empty) {
+      world.publishers.splice(0, world.publishers.length,
+        ...(empty ? [] : DEFAULT_PUBLISHERS.map((x) => ({ ...x }))));
+    },
   };
 }
 
@@ -626,6 +675,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (p === '/_mock/health') { json(res, 200, { ok: true, serverTime: Date.now() }); return; }
+  // 冒烟辅助：清空 / 恢复发布者信任锚，用于验证“空信任列表”横幅。
+  if (p === '/_mock/set-publishers' && req.method === 'POST') {
+    const body = JSON.parse((await readBody(req)) || '{}');
+    world.setPublishers(!!body.empty);
+    json(res, 200, { items: world.publishers.length });
+    return;
+  }
 
   /* ── 静态 + 回退 ── */
   if (!p.startsWith('/api/') && !p.startsWith('/_mock/')) {
@@ -771,6 +827,16 @@ const server = http.createServer(async (req, res) => {
           jerr(res, 409, 'kiosk-not-activated', '该终端未激活网页大屏，不能下发大屏指令');
           return;
         }
+        // §5.4 参数形状（与 Go 服务器一致）。
+        const INSTALL_FIELDS = {
+          'plugin.install': ['packageId', 'sha256', 'signature', 'keyId', 'pluginId', 'version'],
+          'update.apply': ['packageId', 'sha256', 'signature', 'keyId', 'version', 'platform', 'arch'],
+        };
+        if (INSTALL_FIELDS[body.type]) {
+          for (const field of INSTALL_FIELDS[body.type]) {
+            if (!body.params?.[field]) { jerr(res, 400, 'bad-request', `${field} is required`); return; }
+          }
+        }
         const cmd = { id: `c-${world.cmdSeq++}`, deviceId: id, type: String(body.type), params: body.params || {}, issuedBy: adminName, ts: Date.now(), state: 'queued', ack: null };
         // mock：会话内的指令 8 秒后自动“执行”
         if (t.sessionId && world.sessions[t.sessionId]?.state === 'active') {
@@ -833,6 +899,12 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    /* 发布者信任锚（§5.1） */
+    if (p === '/api/admin/publishers' && req.method === 'GET') {
+      json(res, 200, { items: world.publishers, serverTime: Date.now() });
+      return;
+    }
+
     /* 包库 */
     if (p === '/api/admin/packages') {
       if (req.method === 'GET') {
@@ -843,28 +915,91 @@ const server = http.createServer(async (req, res) => {
         const raw = await readBodyRaw(req);
         const { fields, files } = parseMultipart(raw, req.headers['content-type']);
         const f = files.find((x) => x.name === 'file');
+        if (!world.publishers.length) { jerr(res, 400, 'no-publishers-configured', 'no publisher keys are configured: put PEM public keys under <data-dir>/publishers/*.pem and restart the server'); return; }
+        if (!fields.signature || !fields.keyId) { jerr(res, 400, 'signature-required', 'the signature and keyId fields are required'); return; }
+        const pub = world.publishers.find((k) => k.keyId === fields.keyId);
+        if (!pub) { jerr(res, 400, 'unknown-publisher', 'keyId is not in the server\u2019s publisher trust anchors'); return; }
+        // mock 验签规则：严格 base64、解码恰为 64 字节（Ed25519 签名长度）。
+        const sig = String(fields.signature).trim();
+        const norm = sig.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+        const sigOk = /^[A-Za-z0-9+/=_-]+$/.test(sig) && Math.floor(norm.length * 3 / 4) === 64;
+        if (!sigOk) { jerr(res, 400, 'signature-invalid', 'the Ed25519 signature does not verify over the uploaded bytes'); return; }
         if (!f || !f.size) { jerr(res, 400, 'bad-request', '缺少包文件'); return; }
+        // §5.2 mock 元数据：程序包从 §5.2 文件名解析；插件包从文件名 name-version.fyp。
+        let kind = fields.kind === 'app' ? 'app' : 'plugin';
+        let name = f.filename.replace(/\.[^.]*$/, '');
+        let version = '0.0.0';
+        let pluginId;
+        let platform; let arch;
+        if (kind === 'app') {
+          const mApp = /^iFlow-([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-.][A-Za-z0-9.-]{1,32})?)-win-(x64|arm64)-portable\.zip$/i.exec(f.filename);
+          const mUos = /^iFlow-UOS-([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-.][A-Za-z0-9.-]{1,32})?)-linux-(x64|arm64)-portable\.zip$/i.exec(f.filename);
+          if (!mApp && !mUos) {
+            jerr(res, 400, 'invalid-package', 'unrecognised app package filename: use iFlow-<version>-win-<arch>-portable.zip or iFlow-UOS-<version>-linux-<arch>-portable.zip');
+            return;
+          }
+          version = (mApp || mUos)[1];
+          platform = mApp ? 'windows' : 'linux';
+          arch = (mApp || mUos)[2];
+        } else {
+          const mPlug = /^(.+)-(\d+\.\d+(?:\.\d+)?)\.fyp$/.exec(f.filename);
+          if (mPlug) { name = mPlug[1]; version = mPlug[2]; }
+          pluginId = `fan.summer.${name.toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
+        }
         const pkg = {
           id: `pkg-upload-${Math.floor(Math.random() * 9000 + 1000)}`,
-          kind: fields.kind === 'app' ? 'app' : 'plugin',
-          pluginId: fields.pluginId || undefined,
-          name: fields.name || f.filename,
-          version: fields.version || '0.0.0',
+          kind,
+          pluginId,
+          name, version, platform, arch,
           size: f.size,
-          sha256: crypto.randomBytes(16).toString('hex').slice(0, 12) + '…',
-          signature: fields.signature || '',
-          keyId: fields.keyId || '',
+          sha256: crypto.randomBytes(32).toString('hex'),
+          signature: sig,
+          keyId: pub.keyId,
+          verified: true,
+          namespaces: pub.namespaces,
           uploadedBy: adminName, uploadedAt: Date.now(),
-          state: fields.signature && fields.keyId ? 'published' : 'unsigned',
+          state: 'published',
         };
         world.packages.unshift(pkg);
-        world.audit('package.upload', `${pkg.name} ${pkg.version}`, { size: pkg.size, kind: pkg.kind }, 'ok', adminName);
+        world.audit('package.upload', `${pkg.name} ${pkg.version}`, { size: pkg.size, kind: pkg.kind, keyId: pkg.keyId }, 'ok', adminName);
         json(res, 200, { package: pkg, serverTime: Date.now() });
         return;
       }
     }
 
     /* 分发 */
+    const resolveTargets = (targets) => {
+      const ids = [];
+      if (targets?.deviceIds) ids.push(...targets.deviceIds);
+      if (targets?.groups) for (const g of targets.groups) ids.push(...world.terminals.filter((t) => t.group === g).map((t) => t.deviceId));
+      if (targets?.versions) for (const v of targets.versions) ids.push(...world.terminals.filter((t) => t.appVersion === v).map((t) => t.deviceId));
+      return [...new Set(ids)].filter((x) => world.byId[x]);
+    };
+    const rowFor = (id, pkg, allowMissing) => {
+      const t = world.byId[id];
+      const reason = world.eligibilityOf(pkg, t, allowMissing);
+      return {
+        deviceId: id, name: t.name, group: t.group || '', installType: t.installType,
+        os: t.os, arch: t.arch, currentVersion: pkg.kind === 'app' ? t.appVersion : null,
+        eligible: !reason, reason: reason || '', reasonText: reason || '',
+      };
+    };
+    // §5.3 符合性预览（必须在 rollouts/{id} 之前匹配）。
+    if (p === '/api/admin/rollouts/preview' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const pkg = world.packages.find((x) => x.id === body.packageId);
+      if (!pkg) { jerr(res, 400, 'bad-request', 'packageId 不存在'); return; }
+      const allowMissing = !!body.allowMissing;
+      const items = resolveTargets(body.targets).map((id) => rowFor(id, pkg, allowMissing));
+      json(res, 200, {
+        package: { id: pkg.id, kind: pkg.kind, name: pkg.name, version: pkg.version, pluginId: pkg.pluginId, platform: pkg.platform, arch: pkg.arch },
+        allowMissing, items,
+        eligible: items.filter((x) => x.eligible).length,
+        notEligible: items.filter((x) => !x.eligible).length,
+        total: items.length, serverTime: Date.now(),
+      });
+      return;
+    }
     if (p === '/api/admin/rollouts') {
       if (req.method === 'GET') {
         json(res, 200, { items: Object.values(world.rollouts).sort((a, b) => b.createdAt - a.createdAt), serverTime: Date.now() });
@@ -874,29 +1009,36 @@ const server = http.createServer(async (req, res) => {
         const body = JSON.parse((await readBody(req)) || '{}');
         const pkg = world.packages.find((x) => x.id === body.packageId);
         if (!pkg) { jerr(res, 400, 'bad-request', 'packageId 不存在'); return; }
-        const ids = [];
-        if (body.targets?.deviceIds) ids.push(...body.targets.deviceIds);
-        if (body.targets?.groups) for (const g of body.targets.groups) ids.push(...world.terminals.filter((t) => t.group === g).map((t) => t.deviceId));
-        if (body.targets?.versions) for (const v of body.targets.versions) ids.push(...world.terminals.filter((t) => t.appVersion === v).map((t) => t.deviceId));
-        const unique = [...new Set(ids)].filter((x) => world.byId[x]);
-        const batchesSpec = Array.isArray(body.batches) && body.batches.length ? body.batches : [{ count: unique.length, observeSeconds: 0 }];
+        const allowMissing = !!body.allowMissing;
+        const unique = resolveTargets(body.targets);
+        if (!unique.length) { jerr(res, 400, 'bad-request', '目标终端为空'); return; }
+        // §5.3：创建时按符合性拆分；全部不符合则拒绝创建。
+        const eligible = [];
+        const skipped = [];
+        for (const id of unique) {
+          const reason = world.eligibilityOf(pkg, world.byId[id], allowMissing);
+          (reason ? skipped : eligible).push({ id, reason });
+        }
+        if (!eligible.length) { jerr(res, 400, 'no-eligible-targets', 'no resolved target satisfies the eligibility rules; check the preview for per-terminal reasons'); return; }
+        const batchesSpec = Array.isArray(body.batches) && body.batches.length ? body.batches : [{ count: eligible.length, observeSeconds: 0 }];
         const rid = String(186 + Math.floor(Math.random() * 100));
-        const mk = (list, state) => list.map((x) => ({
-          deviceId: x, name: world.byId[x].name,
-          state: pkg.kind === 'app' && world.byId[x].installType === 'system' ? 'manual' : state,
-          detail: pkg.kind === 'app' && world.byId[x].installType === 'system' ? '系统级安装' : null,
-        }));
-        let rest = unique;
+        const initState = pkg.kind === 'app' ? 'applying' : 'downloading';
+        let rest = eligible.map((x) => x.id);
         const batches = batchesSpec.map((b, i) => {
           const take = rest.slice(0, b.count >= 10000 ? rest.length : b.count);
           rest = rest.slice(take.length);
-          return { index: i, count: b.count, observeSeconds: b.observeSeconds || 0, state: i === 0 ? 'running' : 'pending', terminals: mk(take, i === 0 ? 'downloading' : 'pending') };
+          const terminals = take.map((x) => ({ deviceId: x, name: world.byId[x].name, state: i === 0 ? initState : 'pending', detail: null }));
+          // 不符合条件的终端记录在最后一批下，永不排队（§5.6）。
+          if (i === batchesSpec.length - 1) {
+            for (const s of skipped) terminals.push({ deviceId: s.id, name: world.byId[s.id].name, state: 'not-eligible', detail: s.reason });
+          }
+          return { index: i, count: b.count, observeSeconds: b.observeSeconds || 0, state: i === 0 ? 'delivered' : 'pending', terminals };
         });
         world.rollouts[rid] = {
           id: rid, packageId: pkg.id, packageName: pkg.name, packageVersion: pkg.version, kind: pkg.kind,
-          state: 'running', createdAt: Date.now(), window: body.window || null, batches,
+          state: 'running', createdAt: Date.now(), window: body.window || null, batches, allowMissing,
         };
-        world.audit('rollout.create', `任务 #${rid}`, { package: `${pkg.name} ${pkg.version}`, targets: unique.length }, 'ok', adminName);
+        world.audit('rollout.create', `任务 #${rid}`, { package: `${pkg.name} ${pkg.version}`, eligible: eligible.length, skipped: skipped.length }, 'ok', adminName);
         json(res, 200, { rollout: world.rollouts[rid], serverTime: Date.now() });
         return;
       }
@@ -905,11 +1047,12 @@ const server = http.createServer(async (req, res) => {
     if (m && req.method === 'GET') {
       const r = world.rollouts[decodeURIComponent(m[1])];
       if (!r) { jerr(res, 404, 'not-found', '分发任务不存在'); return; }
-      // 模拟进度：running 任务的下载中 → 已安装
+      // 模拟进度：插件包 下载中 → 已安装；应用包 应用中（3 次查看后）→ 已安装。
       if (r.state === 'running') {
         for (const b of r.batches) {
           for (const x of b.terminals) {
             if (x.state === 'downloading') { x.progress = Math.min(1, (x.progress || 0) + 0.3); if (x.progress >= 1) x.state = 'installed'; }
+            if (x.state === 'applying') { x.applyTicks = (x.applyTicks || 0) + 1; if (x.applyTicks >= 3) x.state = 'installed'; }
           }
         }
       }

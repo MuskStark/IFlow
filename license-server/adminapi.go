@@ -401,10 +401,14 @@ func (f *FleetState) dispatchAdmin(w http.ResponseWriter, r *http.Request, segs 
 		f.handlePackageUpload(w, r, user)
 	case head == "packages" && len(segs) == 2 && r.Method == http.MethodPatch:
 		f.handlePackagePatch(w, r, segs[1], user)
+	case head == "publishers" && len(segs) == 1 && r.Method == http.MethodGet:
+		f.handlePublishersList(w, r)
 	case head == "rollouts" && len(segs) == 1 && r.Method == http.MethodGet:
 		f.handleRolloutList(w, r)
 	case head == "rollouts" && len(segs) == 1 && r.Method == http.MethodPost:
 		f.handleRolloutCreate(w, r, user)
+	case head == "rollouts" && len(segs) == 2 && segs[1] == "preview" && r.Method == http.MethodPost:
+		f.handleRolloutPreview(w, r, user)
 	case head == "rollouts" && len(segs) == 2 && r.Method == http.MethodGet:
 		f.handleRolloutGet(w, r, segs[1])
 	case head == "rollouts" && len(segs) == 2 && r.Method == http.MethodDelete:
@@ -978,16 +982,26 @@ func validateCommandParams(typ string, params json.RawMessage, t *Terminal, pack
 			return http.StatusBadRequest, []string{"bad-request", "enabled must be a boolean"}
 		}
 	case "plugin.install":
+		// §5.4 shape: {packageId, sha256, signature, keyId, pluginId, version} —
+		// all required, and every package-derived value must match the referenced
+		// package so a queued command can never fail on the terminal for metadata.
 		packageID, _ := p["packageId"].(string)
 		pkg := packages[packageID]
 		if pkg == nil || pkg.State != packageStatePublished {
 			return http.StatusBadRequest, []string{"bad-request", "unknown or revoked packageId"}
 		}
-		// The terminal executor refuses to install without a pinned digest, so an
-		// install command without one can only fail later — validate it here.
-		sha, _ := p["sha256"].(string)
-		if !sha256HexPattern.MatchString(sha) {
-			return http.StatusBadRequest, []string{"bad-request", "sha256 must be 64 hex chars"}
+		if pkg.Kind != "plugin" {
+			return http.StatusBadRequest, []string{"bad-request", "plugin.install requires a plugin package"}
+		}
+		if errStr := installCommandFields(p, pkg); errStr != "" {
+			return http.StatusBadRequest, []string{"bad-request", errStr}
+		}
+		pluginID, _ := p["pluginId"].(string)
+		if pluginID != pkg.PluginID {
+			return http.StatusBadRequest, []string{"bad-request", "pluginId does not match the package manifest"}
+		}
+		if version, _ := p["version"].(string); !versionPattern.MatchString(version) || version != pkg.Version {
+			return http.StatusBadRequest, []string{"bad-request", "version must match the package version (1.2, 1.2.3, 1.2.3-beta.1)"}
 		}
 	case "kiosk.open", "kiosk.navigate":
 		raw, _ := p["url"].(string)
@@ -1003,14 +1017,58 @@ func validateCommandParams(typ string, params json.RawMessage, t *Terminal, pack
 			return http.StatusBadRequest, []string{"bad-request", "factor must be a number in [0.25,5]"}
 		}
 	case "update.apply":
-		if target, _ := p["target"].(string); target != "app" {
-			return http.StatusBadRequest, []string{"bad-request", "target must be \"app\""}
+		// §5.4 shape (app update): {packageId, sha256, signature, keyId, version,
+		// platform, arch} — the old {target, version} shape no longer exists.
+		packageID, _ := p["packageId"].(string)
+		pkg := packages[packageID]
+		if pkg == nil || pkg.State != packageStatePublished {
+			return http.StatusBadRequest, []string{"bad-request", "unknown or revoked packageId"}
 		}
-		if version, _ := p["version"].(string); !versionPattern.MatchString(version) {
-			return http.StatusBadRequest, []string{"bad-request", "version must look like 1.2, 1.2.3 or 1.2.3-beta.1"}
+		if pkg.Kind != "app" {
+			return http.StatusBadRequest, []string{"bad-request", "update.apply requires an app package"}
+		}
+		if errStr := installCommandFields(p, pkg); errStr != "" {
+			return http.StatusBadRequest, []string{"bad-request", errStr}
+		}
+		if version, _ := p["version"].(string); !versionPattern.MatchString(version) || version != pkg.Version {
+			return http.StatusBadRequest, []string{"bad-request", "version must match the package version (1.2, 1.2.3, 1.2.3-beta.1)"}
+		}
+		platform, _ := p["platform"].(string)
+		if platform != pkg.Platform || !appPlatforms[platform] {
+			return http.StatusBadRequest, []string{"bad-request", "platform must match the package platform (windows|linux)"}
+		}
+		arch, _ := p["arch"].(string)
+		if arch != pkg.Arch || !appArchs[arch] {
+			return http.StatusBadRequest, []string{"bad-request", "arch must match the package arch (x64|arm64)"}
 		}
 	}
 	return 0, nil
+}
+
+// installCommandFields checks the params shared by plugin.install and
+// update.apply (§5.4): the pinned digest plus the verbatim publisher signature
+// material, all matching the referenced package.
+func installCommandFields(p map[string]any, pkg *Package) string {
+	sha, _ := p["sha256"].(string)
+	if !sha256HexPattern.MatchString(sha) {
+		return "sha256 must be 64 hex chars"
+	}
+	for _, field := range []string{"signature", "keyId"} {
+		v, _ := p[field].(string)
+		if v == "" {
+			return field + " is required"
+		}
+	}
+	if sig, _ := p["signature"].(string); sig != pkg.Signature {
+		return "signature does not match the package's stored signature"
+	}
+	if keyID, _ := p["keyId"].(string); keyID != pkg.KeyID {
+		return "keyId does not match the package's signing key"
+	}
+	if sha != pkg.Sha256 {
+		return "sha256 does not match the package digest"
+	}
+	return ""
 }
 
 // handleSessionStart implements POST /terminals/{id}/session: requested → active on

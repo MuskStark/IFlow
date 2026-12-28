@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -193,12 +194,7 @@ func (f *FleetState) handlePackageList(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		p := f.data.Packages[id]
-		items = append(items, map[string]any{
-			"id": p.ID, "kind": p.Kind, "name": p.Name, "version": p.Version,
-			"sha256": p.Sha256, "signature": p.Signature, "keyId": p.KeyID,
-			"size": p.Size, "filename": p.Filename, "uploadedBy": p.UploadedBy,
-			"uploadedAt": p.UploadedAt, "state": p.State,
-		})
+		items = append(items, packageView(p))
 	}
 	f.mu.Unlock()
 	writeAdminJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -282,11 +278,54 @@ func (f *FleetState) handlePackageUpload(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	name, version := packageMetadata(tmpPath, filename)
+	// §5.2 metadata comes first (a property of the file itself), then the §5.1
+	// publisher verification over the exact uploaded bytes, then the namespace
+	// rule. A package that fails any step never enters the library.
+	name, version, pluginID, platform, arch, metaProblem := packageMetadata(kind, tmpPath, filename)
+	if metaProblem != "" {
+		writeAdminError(w, http.StatusBadRequest, "invalid-package", metaProblem)
+		return
+	}
+	f.mu.Lock()
+	anchorCount := len(f.publishers)
+	publisher := f.publisherByKeyID(fields["keyId"])
+	f.mu.Unlock()
+	if anchorCount == 0 {
+		writeAdminError(w, http.StatusBadRequest, "no-publishers-configured",
+			"no publisher keys are configured: put PEM public keys under <data-dir>/publishers/*.pem and restart the server")
+		return
+	}
+	if fields["signature"] == "" || fields["keyId"] == "" {
+		writeAdminError(w, http.StatusBadRequest, "signature-required", "the signature and keyId fields are required")
+		return
+	}
+	if publisher == nil {
+		writeAdminError(w, http.StatusBadRequest, "unknown-publisher", "keyId is not in the server's publisher trust anchors")
+		return
+	}
+	// §5.1: the signature covers the exact uploaded bytes. The file is already on
+	// disk (capped at 600 MiB); re-read it for verification and drop it again.
+	content, err := os.ReadFile(tmpPath)
+	if err != nil {
+		writeAdminError(w, http.StatusInternalServerError, "internal", "cannot re-read the staged upload")
+		return
+	}
+	if !verifyPublisherSignature(publisher.Public, content, fields["signature"]) {
+		writeAdminError(w, http.StatusBadRequest, "signature-invalid", "the Ed25519 signature does not verify over the uploaded bytes")
+		return
+	}
+	if !namespaceAllowed(publisher.Namespaces, kind, pluginID) {
+		writeAdminError(w, http.StatusBadRequest, "namespace-mismatch",
+			`the signing key's namespaces do not cover this package (plugin ids must start with a key namespace; app packages need the "app" namespace)`)
+		return
+	}
+
 	pkg := &Package{
 		ID: pkgID, Kind: kind, Name: name, Version: version,
 		Sha256:    shaHex,
-		Signature: fields["signature"], KeyID: fields["keyId"],
+		Signature: fields["signature"], KeyID: publisher.KeyID,
+		Verified: true, Namespaces: publisher.Namespaces,
+		PluginID: pluginID, Platform: platform, Arch: arch,
 		Size: size, Filename: filename,
 		UploadedBy: user, UploadedAt: f.now().UnixMilli(),
 		State: packageStatePublished,
@@ -313,7 +352,7 @@ func (f *FleetState) handlePackageUpload(w http.ResponseWriter, r *http.Request,
 	}
 	f.audit.append(auditEntry{Ts: f.now().UnixMilli(), Actor: user, Action: "package.upload", Object: pkg.ID,
 		Params: map[string]any{"kind": pkg.Kind, "name": pkg.Name, "version": pkg.Version,
-			"size": pkg.Size, "sha256": pkg.Sha256, "keyId": pkg.KeyID, "filename": pkg.Filename}})
+			"size": pkg.Size, "sha256": pkg.Sha256, "keyId": pkg.KeyID, "verified": pkg.Verified, "filename": pkg.Filename}})
 	writeAdminJSON(w, http.StatusOK, map[string]any{"package": packageView(pkg)})
 }
 
@@ -325,13 +364,42 @@ func (f *FleetState) pkgCap() int64 {
 	return maxPackageBytes
 }
 
-// packageMetadata extracts name/version from a plugin .fyp's manifest.json when the
-// upload is a readable zip; otherwise it falls back to the filename.
-func packageMetadata(path, filename string) (string, string) {
+// packageMetadata derives the stored metadata from the package itself (§5.2):
+// plugin .fyp → id/name/version from manifest.json; app → version/platform/arch
+// from the pinned filename patterns. The returned problem string is non-empty
+// when the upload is not a valid instance of its kind.
+func packageMetadata(kind, path, filename string) (name, version, pluginID, platform, arch, problem string) {
 	base := strings.TrimSuffix(filename, filepath.Ext(filename))
+	if kind == "app" {
+		v, p, a, ok := appPackageMeta(filename)
+		if !ok {
+			return base, "", "", "", "",
+				"unrecognised app package filename: use iFlow-<version>-win-<arch>-portable.zip or iFlow-UOS-<version>-linux-<arch>-portable.zip"
+		}
+		return base, v, "", p, a, ""
+	}
+	manifest, err := readFypManifest(path)
+	if err != nil {
+		return base, "", "", "", "", "not a valid .fyp: " + err.Error()
+	}
+	if manifest.ID == "" || manifest.Version == "" {
+		return base, "", "", "", "", "not a valid .fyp: manifest.json must set id and version"
+	}
+	if manifest.Name != "" {
+		base = manifest.Name
+	}
+	return base, manifest.Version, manifest.ID, "", "", ""
+}
+
+// readFypManifest reads manifest.json out of a .fyp (zip) package.
+func readFypManifest(path string) (manifest struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}, err error) {
 	zipFile, err := zip.OpenReader(path)
 	if err != nil {
-		return base, ""
+		return manifest, errors.New("the file is not a readable .fyp (zip) archive")
 	}
 	defer zipFile.Close()
 	for _, entry := range zipFile.File {
@@ -347,33 +415,44 @@ func packageMetadata(path, filename string) (string, string) {
 		if err != nil {
 			break
 		}
-		var manifest struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		}
 		if json.Unmarshal(raw, &manifest) != nil {
 			break
 		}
-		name := manifest.Name
-		if name == "" {
-			name = manifest.ID
-		}
-		if name == "" {
-			name = base
-		}
-		return name, manifest.Version
+		return manifest, nil
 	}
-	return base, ""
+	return manifest, errors.New("manifest.json is missing or unreadable")
 }
 
 func packageView(p *Package) map[string]any {
 	return map[string]any{
 		"id": p.ID, "kind": p.Kind, "name": p.Name, "version": p.Version,
 		"sha256": p.Sha256, "signature": p.Signature, "keyId": p.KeyID,
+		"verified": p.Verified, "namespaces": p.Namespaces,
+		"pluginId": p.PluginID, "platform": p.Platform, "arch": p.Arch,
 		"size": p.Size, "filename": p.Filename, "uploadedBy": p.UploadedBy,
 		"uploadedAt": p.UploadedAt, "state": p.State,
 	}
+}
+
+// handlePublishersList serves GET /api/admin/publishers: the §5.1 trust anchors
+// the console uses to warn when uploads are impossible and to populate the
+// upload drawer's key selector. Read-only, so no audit entry.
+func (f *FleetState) handlePublishersList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	items := make([]map[string]any, 0, len(f.publishers))
+	for _, key := range f.publishers {
+		namespaces := key.Namespaces
+		if namespaces == nil {
+			namespaces = []string{}
+		}
+		items = append(items, map[string]any{
+			"keyId":       key.KeyID,
+			"namespaces":  namespaces,
+			"fingerprint": key.Fingerprint,
+		})
+	}
+	f.mu.Unlock()
+	writeAdminJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // handlePackagePatch implements PATCH /api/admin/packages/{id} {state} — the
@@ -439,23 +518,33 @@ func (f *FleetState) handleRolloutGet(w http.ResponseWriter, r *http.Request, id
 	writeAdminJSON(w, http.StatusOK, map[string]any{"rollout": rendered})
 }
 
-// rolloutDeviceState maps a device's rollout command state to the pinned
-// per-terminal vocabulary pending|downloading|installed|failed|manual|expired.
-// "downloading" is reserved: the current ack model carries no in-progress signal.
-func rolloutDeviceState(c *Command) (string, string) {
+// rolloutDeviceState maps a device's rollout command state to the §5.6
+// per-terminal vocabulary: pending | applying | installed | failed | manual |
+// expired ("downloading" stays reserved; not-eligible targets are never queued
+// and render from Rollout.Skipped instead). For update.apply an ok ack means the
+// shell accepted the job → "applying"; the target turns "installed" once a
+// later check-in reports appVersion >= package version. Ack errors
+// manual-required / unsupported-by-shell map to "manual".
+func rolloutDeviceState(c *Command, kind, pkgVersion string, t *Terminal) (string, string) {
 	if c == nil {
 		return "pending", ""
 	}
 	detail := ""
 	switch c.State {
 	case commandStateExecuted:
+		if c.Type == "update.apply" && kind == "app" {
+			if t != nil && pkgVersion != "" && t.AppVersion != "" && versionNotNewer(t.AppVersion, pkgVersion) {
+				return "installed", detail // a later check-in confirmed the new appVersion (§5.6)
+			}
+			return "applying", detail
+		}
 		return "installed", detail
 	case commandStateExpired:
 		return "expired", detail
 	case commandStateFailed:
 		if c.Ack != nil && c.Ack.Error != nil {
 			detail = *c.Ack.Error
-			if detail == "manual-required" {
+			if detail == "manual-required" || detail == "unsupported-by-shell" {
 				return "manual", detail
 			}
 		}
@@ -465,9 +554,26 @@ func rolloutDeviceState(c *Command) (string, string) {
 	}
 }
 
-// renderRolloutLocked builds the pinned rollout detail: batches[].terminals[].state
-// derived from each device's plugin.install command, plus a progress summary.
+// renderRolloutLocked builds the pinned rollout detail: batches[].terminals[]
+// derived from each device's install command (§5.4 acks) with the §5.6 states,
+// the never-queued not-eligible targets under the last batch, and a progress
+// summary with disjoint counters.
 func (f *FleetState) renderRolloutLocked(ro *Rollout, nowMillis int64) map[string]any {
+	// Package display metadata; for app rollouts the stored package version is
+	// what "installed" is measured against (§5.6).
+	packageName, packageVersion, pkgKind := ro.PackageID, ro.Version, ro.Kind
+	if pkg := f.data.Packages[ro.PackageID]; pkg != nil {
+		if pkg.Name != "" {
+			packageName = pkg.Name
+		}
+		if packageVersion == "" {
+			packageVersion = pkg.Version
+		}
+		if pkgKind == "" {
+			pkgKind = pkg.Kind
+		}
+	}
+
 	// Per-device command lookup in DeviceIDs order.
 	type deviceResult struct {
 		deviceID  string
@@ -504,7 +610,7 @@ func (f *FleetState) renderRolloutLocked(ro *Rollout, nowMillis int64) map[strin
 			"terminals":      []map[string]any{},
 		})
 	}
-	var installed, failed, pendingCount int
+	var installed, applying, failed, manual, expired, notEligible, pendingCount int
 	for i, res := range results {
 		wave := len(ro.Batches) - 1
 		if i < len(ro.Waves) {
@@ -514,15 +620,20 @@ func (f *FleetState) renderRolloutLocked(ro *Rollout, nowMillis int64) map[strin
 			wave = len(ro.Batches) - 1
 		}
 		state, detail := "pending", ""
-		if ro.State == rolloutStateCancelled {
-			state, detail = "pending", ""
+		if ro.State != rolloutStateCancelled {
+			state, detail = rolloutDeviceState(res.cmd, pkgKind, packageVersion, f.data.Terminals[res.deviceID])
 		}
-		state, detail = rolloutDeviceState(res.cmd)
 		switch state {
 		case "installed":
 			installed++
-		case "failed", "manual", "expired":
+		case "applying":
+			applying++
+		case "failed":
 			failed++
+		case "manual":
+			manual++
+		case "expired":
+			expired++
 		default:
 			pendingCount++
 		}
@@ -544,48 +655,150 @@ func (f *FleetState) renderRolloutLocked(ro *Rollout, nowMillis int64) map[strin
 		batchViews[wave]["terminals"] = append(terminals, entry)
 	}
 
-	// Display metadata for the console (the packages map lives in the same state).
-	packageName, packageVersion := ro.PackageID, ""
-	if pkg := f.data.Packages[ro.PackageID]; pkg != nil {
-		if pkg.Name != "" {
-			packageName = pkg.Name
+	// §5.3/§5.6: ineligible targets are recorded, never queued — they surface
+	// under the last batch with state not-eligible.
+	if len(ro.Skipped) > 0 {
+		wave := len(batchViews) - 1
+		terminals := batchViews[wave]["terminals"].([]map[string]any)
+		for _, s := range ro.Skipped {
+			entry := map[string]any{
+				"deviceId": s.DeviceID, "commandId": nil,
+				"state": "not-eligible", "detail": s.Reason, "reasonText": s.Detail,
+			}
+			if t := f.data.Terminals[s.DeviceID]; t != nil && t.Name != "" {
+				entry["name"] = t.Name
+			}
+			terminals = append(terminals, entry)
+			notEligible++
 		}
-		packageVersion = pkg.Version
+		batchViews[wave]["terminals"] = terminals
 	}
 
+	total := len(ro.DeviceIDs) + len(ro.Skipped)
 	return map[string]any{
 		"id": ro.ID, "packageId": ro.PackageID, "targets": ro.Targets,
+		"kind": pkgKind, "allowMissing": ro.AllowMissing,
 		"deviceIds": ro.DeviceIDs,
 		"window":    map[string]any{"startAt": ro.WindowStart, "endAt": ro.WindowEnd},
 		"batches":   batchViews,
-		"delivered": ro.Delivered, "total": len(ro.DeviceIDs),
+		"delivered": ro.Delivered, "total": total,
 		"progress": map[string]any{
-			"installed": installed, "failed": failed, "pending": pendingCount, "total": len(ro.DeviceIDs),
+			"installed": installed, "applying": applying, "failed": failed,
+			"manual": manual, "expired": expired, "notEligible": notEligible,
+			"pending": pendingCount, "total": total,
 		},
 		"packageName": packageName, "packageVersion": packageVersion,
 		"state": ro.State, "createdBy": ro.CreatedBy, "createdAt": ro.CreatedAt,
 	}
 }
 
-// handleRolloutCreate implements POST /api/admin/rollouts: targets are expanded to
-// a concrete device-id list at creation time.
-func (f *FleetState) handleRolloutCreate(w http.ResponseWriter, r *http.Request, user string) {
-	var req struct {
-		PackageID string `json:"packageId"`
-		Targets   struct {
-			DeviceIDs []string `json:"deviceIds"`
-			Groups    []string `json:"groups"`
-			Versions  []string `json:"versions"`
-		} `json:"targets"`
-		Window struct {
-			StartAt int64 `json:"startAt"`
-			EndAt   int64 `json:"endAt"`
-		} `json:"window"`
-		Batches []struct {
-			Count          int   `json:"count"`
-			ObserveSeconds int64 `json:"observeSeconds"`
-		} `json:"batches"`
+// rolloutRequest is the shared POST /api/admin/rollouts body (also reused by the
+// preview endpoint, which ignores window/batches).
+type rolloutRequest struct {
+	PackageID string `json:"packageId"`
+	Targets   struct {
+		DeviceIDs []string `json:"deviceIds"`
+		Groups    []string `json:"groups"`
+		Versions  []string `json:"versions"`
+	} `json:"targets"`
+	Window struct {
+		StartAt int64 `json:"startAt"`
+		EndAt   int64 `json:"endAt"`
+	} `json:"window"`
+	Batches []struct {
+		Count          int   `json:"count"`
+		ObserveSeconds int64 `json:"observeSeconds"`
+	} `json:"batches"`
+	AllowMissing bool `json:"allowMissing"` // §5.3: plugin rollouts may include terminals without the plugin
+}
+
+// resolveRolloutPackage validates the request shell and returns the published
+// package plus the resolved target ids (caller holds f.mu).
+func (f *FleetState) resolveRolloutRequest(req *rolloutRequest) (*Package, []string, int, []string) {
+	if len(req.Targets.DeviceIDs)+len(req.Targets.Groups)+len(req.Targets.Versions) == 0 {
+		return nil, nil, http.StatusBadRequest, []string{"bad-request", "targets must list deviceIds, groups or versions"}
 	}
+	pkg := f.data.Packages[req.PackageID]
+	if pkg == nil || pkg.State != packageStatePublished {
+		return nil, nil, http.StatusBadRequest, []string{"bad-request", "unknown or revoked packageId"}
+	}
+	if !packageKinds[pkg.Kind] {
+		return nil, nil, http.StatusBadRequest, []string{"bad-request", "package kind must be plugin or app"}
+	}
+	if pkg.Version == "" {
+		return nil, nil, http.StatusBadRequest, []string{"bad-request", "package carries no version; version monotonicity cannot be checked"}
+	}
+	resolved, errRes := f.resolveTargetsLocked(req.Targets.DeviceIDs, req.Targets.Groups, req.Targets.Versions)
+	if errRes != "" {
+		return nil, nil, http.StatusBadRequest, []string{"bad-request", errRes}
+	}
+	if len(resolved) == 0 {
+		return nil, nil, http.StatusBadRequest, []string{"bad-request", "targets resolved to zero terminals"}
+	}
+	return pkg, resolved, 0, nil
+}
+
+// handleRolloutPreview implements POST /api/admin/rollouts/preview: the §5.3
+// eligibility computation of rollout creation without creating anything — the
+// console wizard shows it before the operator confirms.
+func (f *FleetState) handleRolloutPreview(w http.ResponseWriter, r *http.Request, user string) {
+	var req rolloutRequest
+	if err := decodeJSONBody(w, r, &req, 1<<20); err != nil {
+		writeAdminError(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pkg, resolved, status, errMsg := f.resolveRolloutRequest(&req)
+	if status != 0 {
+		writeAdminError(w, status, errMsg[0], errMsg[1])
+		return
+	}
+	items := []map[string]any{}
+	eligible := 0
+	for _, id := range resolved {
+		t := f.data.Terminals[id]
+		reason, detail := reasonNoCheckin, "terminal has never checked in"
+		if t != nil {
+			reason, detail = rolloutEligibility(t, pkg, req.AllowMissing)
+		}
+		if reason == "" {
+			eligible++
+		}
+		entry := map[string]any{
+			"deviceId": id, "name": nil, "group": nil, "installType": nil,
+			"os": nil, "arch": nil, "currentVersion": nil,
+			"eligible": reason == "", "reason": reason, "reasonText": detail,
+		}
+		if t != nil {
+			entry["name"], entry["group"] = t.Name, t.Group
+			entry["installType"], entry["os"], entry["arch"] = t.InstallType, t.OS, t.Arch
+			if pkg.Kind == "app" {
+				entry["currentVersion"] = t.AppVersion
+			} else if v, found := installedPluginVersion(t, pkg.PluginID); found {
+				entry["currentVersion"] = v
+			}
+		}
+		items = append(items, entry)
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{
+		"package": map[string]any{
+			"id": pkg.ID, "kind": pkg.Kind, "name": pkg.Name, "version": pkg.Version,
+			"pluginId": pkg.PluginID, "platform": pkg.Platform, "arch": pkg.Arch,
+		},
+		"allowMissing": req.AllowMissing,
+		"items":        items,
+		"eligible":     eligible,
+		"notEligible":  len(items) - eligible,
+		"total":        len(items),
+	})
+}
+
+// handleRolloutCreate implements POST /api/admin/rollouts: targets are expanded
+// to a concrete device-id list at creation time, then filtered through the §5.3
+// eligibility rules — ineligible targets are recorded not-eligible, never queued.
+func (f *FleetState) handleRolloutCreate(w http.ResponseWriter, r *http.Request, user string) {
+	var req rolloutRequest
 	if err := decodeJSONBody(w, r, &req, 1<<20); err != nil {
 		writeAdminError(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
@@ -608,27 +821,33 @@ func (f *FleetState) handleRolloutCreate(w http.ResponseWriter, r *http.Request,
 		writeAdminError(w, http.StatusBadRequest, "bad-request", "window.endAt must be after window.startAt")
 		return
 	}
-	if len(req.Targets.DeviceIDs)+len(req.Targets.Groups)+len(req.Targets.Versions) == 0 {
-		writeAdminError(w, http.StatusBadRequest, "bad-request", "targets must list deviceIds, groups or versions")
-		return
-	}
 
 	f.mu.Lock()
-	pkg := f.data.Packages[req.PackageID]
-	if pkg == nil || pkg.State != packageStatePublished {
+	pkg, resolved, status, errMsg := f.resolveRolloutRequest(&req)
+	if status != 0 {
 		f.mu.Unlock()
-		writeAdminError(w, http.StatusBadRequest, "bad-request", "unknown or revoked packageId")
+		writeAdminError(w, status, errMsg[0], errMsg[1])
 		return
 	}
-	resolved, errRes := f.resolveTargetsLocked(req.Targets.DeviceIDs, req.Targets.Groups, req.Targets.Versions)
-	if errRes != "" {
-		f.mu.Unlock()
-		writeAdminError(w, http.StatusBadRequest, "bad-request", errRes)
-		return
+	// §5.3: split the resolved targets by eligibility at creation time.
+	eligible := make([]string, 0, len(resolved))
+	skips := []RolloutSkip{}
+	for _, id := range resolved {
+		t := f.data.Terminals[id]
+		reason, detail := reasonNoCheckin, "terminal has never checked in"
+		if t != nil {
+			reason, detail = rolloutEligibility(t, pkg, req.AllowMissing)
+		}
+		if reason == "" {
+			eligible = append(eligible, id)
+		} else {
+			skips = append(skips, RolloutSkip{DeviceID: id, Reason: reason, Detail: detail})
+		}
 	}
-	if len(resolved) == 0 {
+	if len(eligible) == 0 {
 		f.mu.Unlock()
-		writeAdminError(w, http.StatusBadRequest, "bad-request", "targets resolved to zero terminals")
+		writeAdminError(w, http.StatusBadRequest, "no-eligible-targets",
+			"no resolved target satisfies the eligibility rules (§5.3); check the preview for per-terminal reasons")
 		return
 	}
 	now := f.now()
@@ -638,9 +857,12 @@ func (f *FleetState) handleRolloutCreate(w http.ResponseWriter, r *http.Request,
 	}
 	targetsRaw, _ := json.Marshal(req.Targets)
 	ro := &Rollout{
-		ID: "r_" + randomHex(6), PackageID: pkg.ID, PkgSha256: pkg.Sha256,
-		Signature: pkg.Signature, KeyID: pkg.KeyID,
-		Targets: targetsRaw, DeviceIDs: resolved,
+		ID: "r_" + randomHex(6), PackageID: pkg.ID,
+		Kind: pkg.Kind, PluginID: pkg.PluginID, Version: pkg.Version,
+		Platform: pkg.Platform, Arch: pkg.Arch,
+		PkgSha256: pkg.Sha256, Signature: pkg.Signature, KeyID: pkg.KeyID,
+		AllowMissing: req.AllowMissing,
+		Targets:      targetsRaw, DeviceIDs: eligible, Skipped: skips,
 		WindowStart: req.Window.StartAt, WindowEnd: req.Window.EndAt,
 		Batches: batches, CreatedBy: user, CreatedAt: now.UnixMilli(),
 		State: rolloutStatePending,
@@ -659,7 +881,9 @@ func (f *FleetState) handleRolloutCreate(w http.ResponseWriter, r *http.Request,
 	}
 	f.audit.append(auditEntry{Ts: f.now().UnixMilli(), Actor: user, Action: "rollout.create", Object: ro.ID,
 		Params: map[string]any{"packageId": ro.PackageID, "targets": json.RawMessage(targetsRaw),
-			"batches": batches, "window": map[string]any{"startAt": ro.WindowStart, "endAt": ro.WindowEnd}}})
+			"batches": batches, "allowMissing": req.AllowMissing,
+			"eligible": len(eligible), "skipped": len(skips),
+			"window": map[string]any{"startAt": ro.WindowStart, "endAt": ro.WindowEnd}}})
 	writeAdminJSON(w, http.StatusOK, map[string]any{"rollout": rendered})
 }
 

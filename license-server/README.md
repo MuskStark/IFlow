@@ -149,6 +149,9 @@ executable; falls back to the working directory if that cannot be resolved):
 <data-dir>/audit.jsonl    append-only audit trail (mutating admin calls + command acks;
                           password/token/secret/key parameter values are redacted)
 <data-dir>/packages/<id>  staged distribution packages (600 MiB cap, streamed to disk)
+<data-dir>/publishers/    publisher trust anchors (§5.1): *.pem Ed25519 public keys,
+                          each with an optional same-name *.json sidecar declaring
+                          its namespaces — see the section below
 <data-dir>/logs/<sid>.jsonl  maintenance-session log uploads (latest 20,000 lines per session)
 ```
 
@@ -196,10 +199,86 @@ endpoints and their pinned response shapes are listed in
 (list/detail/patch/commands/session/logs), `sessions`, `settings/defaults`
 (the global `checkIntervalSeconds` policy travels inside
 `defaults.platform.checkIntervalSeconds` and is clamped 60..86400), `groups`,
-`packages` (multipart upload with server-side SHA-256; `PATCH …/{id}` toggles
-published/revoked), `rollouts` (batched staged rollouts with per-device states),
-`grants`, `bans`, `audit`, `admins` (owner only), `health`
+`packages` (multipart upload with server-side SHA-256 and publisher-signature
+verification — see below; `PATCH …/{id}` toggles published/revoked),
+`publishers` (read-only view of the trust anchors), `rollouts` (batched staged
+rollouts with per-device §5.6 states plus `POST …/preview` for the eligibility
+preview), `grants`, `bans`, `audit`, `admins` (owner only), `health`
 (`macKeyFingerprint` = first 16 hex of SHA-256 of the key).
+
+## Publisher signatures and remote updates (§5)
+
+Package uploads are only accepted when they carry a **verifiable Ed25519
+publisher signature**; unsigned or foreign-key packages can never enter the
+library.
+
+### Trust anchors (server side)
+
+- Put each publisher's Ed25519 public key as a PEM file under
+  `<data-dir>/publishers/<keyId>.pem`. The filename base is the `keyId` the
+  console shows and uploads must reference. Keys are loaded once at start —
+  adding or rotating a key means dropping the PEM in place and restarting the
+  server.
+- Each key may declare the plugin-id prefixes it may sign via an optional
+  sidecar `<data-dir>/publishers/<keyId>.json`:
+  `{"namespaces": ["fan.summer."]}`. App packages require a key whose
+  namespaces include the special entry `"app"`. A key with **no** namespaces
+  can sign nothing — there is no default-allow.
+- `GET /api/admin/publishers` lists the anchors as
+  `{ items: [{ keyId, namespaces, fingerprint }] }` (fingerprint =
+  `sha256:<64 hex>` over the 32-byte public key). The console uses it to warn
+  when no keys are configured and to populate the upload drawer's key selector.
+
+Generate a publisher key pair (keep the private key with the release process;
+only the `.pem` half ever touches the server):
+
+```bash
+openssl genpkey -algorithm ed25519 -out publisher-private.pem
+openssl pkey -in publisher-private.pem -pubout -out <data-dir>/publishers/ops.pem
+printf '{"namespaces":["fan.summer."]}' > <data-dir>/publishers/ops.json
+```
+
+Rotation: generate a new key, add its PEM (+ sidecar), restart, and publish
+new packages under the new `keyId`. Old packages keep the `keyId` they were
+verified with; anchors are never distributed over the fleet channel (§5.1).
+
+### Upload rules
+
+`POST /api/admin/packages` (multipart `kind`, `signature`, `keyId`, `file`)
+verifies, in order: anchors configured → signature+keyId present
+(`signature-required`) → keyId anchored (`unknown-publisher`) → Ed25519
+signature over the exact uploaded bytes (`signature-invalid`) → namespace
+coverage for the package kind/id (`namespace-mismatch`). Metadata comes from
+the package itself: plugin `.fyp` → `id`/`name`/`version` from
+`manifest.json`; app → `version`/`platform`/`arch` from the §5.2 filename
+patterns (`iFlow-<version>-win-<arch>-portable.zip` /
+`iFlow-UOS-<version>-linux-<arch>-portable.zip`, arch `x64|arm64`) — anything
+else is rejected. Stored packages carry `verified: true`, the `keyId` and the
+signing key's namespaces. A server with **no** anchors refuses every upload
+(`no-publishers-configured`).
+
+### Rollout eligibility and results (§5.3, §5.6)
+
+At creation each resolved target is checked against its last check-in and
+split: eligible targets are queued in batches; the rest are recorded
+`not-eligible` with a machine reason (`system-install`, `platform-mismatch`,
+`arch-mismatch`, `not-newer`, `plugin-missing`, `no-checkin`) and never
+receive a command. Rules: the package version must be **strictly greater**
+than the installed one (plugin version for plugins — a terminal without the
+plugin joins only when the rollout sets `allowMissing: true`; `appVersion`
+plus platform/arch match for apps); app rollouts additionally require a
+`user-dir` install. If nothing is eligible the rollout is refused
+(`no-eligible-targets`). `POST /api/admin/rollouts/preview` runs the same
+computation without creating anything (the console wizard shows it before
+confirming). Delivery commands follow §5.4: plugin packages ride
+`plugin.install {packageId, sha256, signature, keyId, pluginId, version}`, app
+packages ride `update.apply {packageId, sha256, signature, keyId, version,
+platform, arch}` — the same shapes the console sends for single-terminal
+commands. Per-target results: `installed` (ack ok), `applying` (update.apply
+ack ok — turns `installed` once a later check-in reports
+`appVersion >= package.version`), `manual` (`manual-required` /
+`unsupported-by-shell`), `failed` (any other ack error), `expired`,
+`not-eligible` (never queued).
 
 The console UI itself lives in `console/` and is embedded at build time
 (`go:embed console` — the non-`all` form keeps underscore entries out, so the

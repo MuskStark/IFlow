@@ -133,5 +133,34 @@ Cookie session (`Set-Cookie: fleet_session=…; HttpOnly; SameSite=Strict; Path=
 
 Audit: every mutating admin call appends `{ ts, actor, action, object, params (secrets redacted), result }` to the audit log; terminal command acks are audited too.
 
+## 5. Publisher signatures and remote updates (normative addendum)
+
+### 5.1 Publisher trust
+- Publisher keys are Ed25519. A package's signature is `base64( Ed25519( privateKey, exact package bytes ) )`.
+- **Terminal trust anchors**: keys listed in the host-bundled `/plugin/trusted-publishers.json` (shape documented in that file: `keys[{id, publicKey(PEM), namespaces[]}]`) merged with the operator overlay `<runtimeRoot>/trusted-plugin-publishers.json`. A key may only sign packages whose id starts with one of its `namespaces` entries (`"fan.summer."` covers every official plugin); app packages (kind `app`) require a key whose namespaces include the special entry `"app"`.
+- **Server trust anchors**: PEM public keys under `<data-dir>/publishers/*.pem` (loaded at start; a server with no publishers accepts NO package uploads). The server verifies the signature over the uploaded bytes at upload time and REJECTS (400 `signature-required` / `signature-invalid` / `unknown-publisher`) otherwise — an unsigned or foreign-key package can never enter the library. Each stored package carries `verified: true` and the `keyId`.
+- Trust anchors are NEVER distributed over the fleet channel (responses are not MAC-authenticated). Already-deployed terminals without the baked key need the operator overlay file or a new app build.
+
+### 5.2 Package kinds
+- `plugin`: a `.fyp`. The terminal installs it through the signed-install path (`installStaged`) after verifying sha256 + signature + namespace.
+- `app`: an application update archive — `iFlow-<version>-win-x64-portable.zip` (Windows portable) or `iFlow-UOS-<version>-linux-<arch>-portable.zip` (UOS/Linux portable). Fields: `name`, `version`, `platform` (`windows` | `linux`), `arch` (`x64` | `arm64`), derived from the filename.
+
+### 5.3 Version monotonicity
+- For BOTH kinds the package version must be strictly greater than the target's installed version (plugin version for `plugin`, `appVersion` for `app`). The server validates this at rollout creation and marks non-eligible targets `not-eligible` instead of queueing a command; the terminal agent ALSO refuses with ack `error:"not-newer"` — a same-version push would be reverted by the host's bundled-plugin seeder on the next start.
+
+### 5.4 Commands
+- `plugin.install` params: `{ "packageId", "sha256", "signature", "keyId", "pluginId", "version" }` (all required). Ack on success: `{ "ok": true, "result": { "installedVersion": "…" } }`.
+- `update.apply` params (app update): `{ "packageId", "sha256", "signature", "keyId", "version", "platform", "arch" }` (all required). Terminal flow: eligibility check (install type must be a user-dir/portable install; `installType: "system"` → ack `error:"manual-required"`; platform/arch mismatch → `error:"not-eligible"`) → stream-download from `/v1/packages/{packageId}` to `<runtimeRoot>/fleet/downloads/<packageId>.part` (rename to `.pkg` on completion), verify sha256, verify signature + `app` namespace → hand the verified local file to the shell (§5.5) → ack. Ack values: `{ "ok": true, "result": { "state": "applying", "targetVersion": "…" } }` when the shell accepted the job (the app then restarts into the new version; the next check-in's `appVersion` proves the result); `error` ∈ `manual-required` | `not-eligible` | `not-newer` | `download-failed` | `signature-invalid` | `sha256-mismatch` | `unsupported-by-shell` | `shell-busy` (an update is already in progress).
+- `app.restart`: the terminal asks the shell to restart (§5.5). Ack `{ "ok": true, "result": { "state": "restarting" } }` or `error:"unsupported-by-shell"`.
+
+### 5.5 Backend → shell channel (loopback)
+The Electron main process already runs the browser bridge (`POST /invoke`, header `X-Browser-Token`, body `{method, params}`), and the backend holds a client for it. New bridge methods, callable only by the backend (same token as every bridge op):
+- `app_restart { "reason": "fleet" }` → `{ success, summary }`: graceful quit + relaunch of the same executable (uses the existing update-restart/relaunch helper; keeps the user's environment).
+- `app_update_apply { "filePath", "sha256", "version", "kind": "portable-zip" }` → `{ success, summary }`: `filePath` must be an absolute path under the backend runtime root's `fleet/downloads/` directory (the shell rejects anything else), the shell re-verifies sha256, then reuses the EXISTING portable update apply pipeline for the running platform (Windows portable: `armPortableUpdate` + relaunch; Linux portable: the staged directory swap + relaunch). System installs (deb / NSIS / AppImage) answer `success:false` with summary `unsupported install type`. Returns as soon as the job is armed; the app then quits and relaunches.
+- Shell responses use the usual bridge envelope `{ success, summary, … }`.
+
+### 5.6 Rollout result derivation
+Per-target state for `plugin` rollouts: `installed` when the ack is ok; `failed` otherwise; `manual` for `manual-required`/`unsupported-by-shell`; `not-eligible` for version/platform mismatch (never queued). For `app` rollouts: `applying` when the ack is ok (job armed), then `installed` once a later check-in reports `appVersion >= package.version`.
+
 ## 4. Storage
 Server state lives in the server's data dir: `fleet.json` (terminals, last status, sessions, command queue, defaults, packages metadata, rollouts, admins) rewritten atomically (tmp + rename) under a mutex, plus append-only `grants.jsonl`, `audit.jsonl`. Uploaded packages are files under `packages/`. Bootstrap: first start with no admins prints a one-time setup URL / creates `admin` with a random password printed once to the log.

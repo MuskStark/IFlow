@@ -82,6 +82,8 @@ var (
 	kioskCommandTypes   = map[string]bool{"kiosk.open": true, "kiosk.close": true, "kiosk.reload": true, "kiosk.navigate": true, "kiosk.setZoom": true, "kiosk.retryEnter": true}
 	adminRoles          = map[string]bool{roleOwner: true, roleOperator: true}
 	packageKinds        = map[string]bool{"plugin": true, "app": true}
+	appPlatforms        = map[string]bool{"windows": true, "linux": true} // §5.2
+	appArchs            = map[string]bool{"x64": true, "arm64": true}     // §5.2
 	terminalIDURLShape  = regexp.MustCompile(`^/v1/packages/([A-Za-z0-9._:-]{1,128})$`)
 	pluginSourcePattern = regexp.MustCompile(`^plugin:[A-Za-z0-9._:-]{1,128}$`)
 	// versionPattern mirrors the terminal executor's loose semver check for
@@ -252,21 +254,29 @@ type DefaultsState struct {
 	CheckIntervalSeconds int                       `json:"checkIntervalSeconds"`
 }
 
-// Package is one staged distribution package (§3). Bytes live at
+// Package is one staged distribution package (§3, §5). Bytes live at
 // <dataDir>/packages/<id>; this record is the metadata mirror in fleet.json.
+// Since §5 the signature is verified against the publisher trust anchors at
+// upload time — Verified is always true for accepted packages, and the signing
+// key's namespaces travel with the record.
 type Package struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"` // plugin | app
-	Name       string `json:"name"`
-	Version    string `json:"version,omitempty"`
-	Sha256     string `json:"sha256"`
-	Signature  string `json:"signature,omitempty"`
-	KeyID      string `json:"keyId,omitempty"`
-	Size       int64  `json:"size"`
-	Filename   string `json:"filename,omitempty"`
-	UploadedBy string `json:"uploadedBy"`
-	UploadedAt int64  `json:"uploadedAt"`
-	State      string `json:"state"` // published | revoked
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"` // plugin | app
+	Name       string   `json:"name"`
+	Version    string   `json:"version,omitempty"`
+	Sha256     string   `json:"sha256"`
+	Signature  string   `json:"signature,omitempty"`
+	KeyID      string   `json:"keyId,omitempty"`
+	Verified   bool     `json:"verified"`
+	Namespaces []string `json:"namespaces,omitempty"` // signing key's namespaces
+	PluginID   string   `json:"pluginId,omitempty"`   // plugin kind: manifest.json id
+	Platform   string   `json:"platform,omitempty"`   // app kind: windows | linux
+	Arch       string   `json:"arch,omitempty"`       // app kind: x64 | arm64
+	Size       int64    `json:"size"`
+	Filename   string   `json:"filename,omitempty"`
+	UploadedBy string   `json:"uploadedBy"`
+	UploadedAt int64    `json:"uploadedAt"`
+	State      string   `json:"state"` // published | revoked
 }
 
 // RolloutBatch is one delivery wave of a rollout.
@@ -275,28 +285,46 @@ type RolloutBatch struct {
 	ObserveSeconds int64 `json:"observeSeconds"`
 }
 
-// Rollout stages a package onto a resolved list of device ids in batches. Per-device
-// results are derived from the queued plugin.install commands' acks, not stored here.
-// Waves[i] is the batch index (0-based, flush remainder folds into the last batch)
-// under which DeviceIDs[i] was handed its command.
+// RolloutSkip records a resolved target that failed the §5.3 eligibility check:
+// it is surfaced with state "not-eligible" in the rollout detail and never
+// receives a command.
+type RolloutSkip struct {
+	DeviceID string `json:"deviceId"`
+	Reason   string `json:"reason"`           // machine code (reasonNotNewer, …)
+	Detail   string `json:"detail,omitempty"` // human-readable English detail
+}
+
+// Rollout stages a package onto a resolved list of device ids in batches.
+// Per-device results are derived from the queued install commands' acks, not
+// stored here. DeviceIDs holds only the §5.3-eligible targets; Skipped holds
+// the not-eligible remainder. Waves[i] is the batch index (0-based, flush
+// remainder folds into the last batch) under which DeviceIDs[i] was handed its
+// command.
 type Rollout struct {
-	ID          string          `json:"id"`
-	PackageID   string          `json:"packageId"`
-	PkgSha256   string          `json:"packageSha256"`
-	Signature   string          `json:"signature,omitempty"`
-	KeyID       string          `json:"keyId,omitempty"`
-	Targets     json.RawMessage `json:"targets,omitempty"` // original request targets
-	DeviceIDs   []string        `json:"deviceIds"`
-	WindowStart int64           `json:"windowStart,omitempty"`
-	WindowEnd   int64           `json:"windowEnd,omitempty"`
-	Batches     []RolloutBatch  `json:"batches"`
-	Waves       []int           `json:"waves,omitempty"`
-	NextBatch   int             `json:"nextBatch"` // index of the next batch to deliver
-	Delivered   int             `json:"delivered"` // devices handed commands so far
-	LastBatchAt int64           `json:"lastBatchAt,omitempty"`
-	CreatedBy   string          `json:"createdBy"`
-	CreatedAt   int64           `json:"createdAt"`
-	State       string          `json:"state"` // pending|running|completed|cancelled|expired
+	ID           string          `json:"id"`
+	PackageID    string          `json:"packageId"`
+	Kind         string          `json:"kind,omitempty"` // plugin | app: picks the delivery command (§5.4)
+	PluginID     string          `json:"pluginId,omitempty"`
+	Version      string          `json:"version,omitempty"`
+	Platform     string          `json:"platform,omitempty"` // app rollouts
+	Arch         string          `json:"arch,omitempty"`     // app rollouts
+	PkgSha256    string          `json:"packageSha256"`
+	Signature    string          `json:"signature,omitempty"`
+	KeyID        string          `json:"keyId,omitempty"`
+	AllowMissing bool            `json:"allowMissing,omitempty"` // §5.3: plugin rollouts may target terminals without the plugin
+	Targets      json.RawMessage `json:"targets,omitempty"`      // original request targets
+	DeviceIDs    []string        `json:"deviceIds"`
+	Skipped      []RolloutSkip   `json:"skipped,omitempty"`
+	WindowStart  int64           `json:"windowStart,omitempty"`
+	WindowEnd    int64           `json:"windowEnd,omitempty"`
+	Batches      []RolloutBatch  `json:"batches"`
+	Waves        []int           `json:"waves,omitempty"`
+	NextBatch    int             `json:"nextBatch"` // index of the next batch to deliver
+	Delivered    int             `json:"delivered"` // devices handed commands so far
+	LastBatchAt  int64           `json:"lastBatchAt,omitempty"`
+	CreatedBy    string          `json:"createdBy"`
+	CreatedAt    int64           `json:"createdAt"`
+	State        string          `json:"state"` // pending|running|completed|cancelled|expired
 }
 
 // Admin is one console operator. Only salt/hash material is persisted; passwords are
@@ -333,6 +361,10 @@ type FleetState struct {
 	macKey     []byte
 	ledgerPath string // grants ledger, for the licenses overview
 	bansPath   string // bans list, for the admin bans endpoints
+
+	// Publisher trust anchors (§5.1), loaded once from <dataDir>/publishers at
+	// start; guarded by mu like the rest of the state.
+	publishers []publisherKey
 
 	data  fleetData
 	logs  *logStore
@@ -414,6 +446,7 @@ func openFleetState(opts fleetOptions) (*FleetState, error) {
 	}
 	f.logs = logs
 	f.audit = &auditLog{path: filepath.Join(opts.DataDir, "audit.jsonl")}
+	f.loadPublishers() // §5.1: PEM anchors under <dataDir>/publishers; a server with none accepts no uploads
 	return f, nil
 }
 
@@ -704,9 +737,30 @@ func (f *FleetState) rolloutAllResolvedLocked(r *Rollout) bool {
 	return true
 }
 
-// deliverNextRolloutBatchLocked queues plugin.install commands for the next batch of
-// waiting devices. Past the last listed batch, one final flush wave delivers every
-// remaining target so no device is silently skipped.
+// rolloutCommandLocked builds the §5.4 delivery command for a rollout: app
+// packages ride update.apply, plugin packages ride plugin.install — with the
+// full verified-package parameter set (all fields required by §5.4).
+func rolloutCommand(r *Rollout) (string, json.RawMessage) {
+	params := map[string]any{
+		"packageId": r.PackageID, "sha256": r.PkgSha256,
+		"signature": r.Signature, "keyId": r.KeyID,
+		"version": r.Version,
+	}
+	typ := "plugin.install"
+	if r.Kind == "app" {
+		typ = "update.apply"
+		params["platform"] = r.Platform
+		params["arch"] = r.Arch
+	} else {
+		params["pluginId"] = r.PluginID
+	}
+	raw, _ := json.Marshal(params)
+	return typ, raw
+}
+
+// deliverNextRolloutBatchLocked queues the rollout's install commands for the
+// next batch of waiting devices. Past the last listed batch, one final flush
+// wave delivers every remaining target so no device is silently skipped.
 func (f *FleetState) deliverNextRolloutBatchLocked(r *Rollout, now int64) {
 	count := len(r.DeviceIDs) - r.Delivered // flush wave: hand out everything left
 	if r.NextBatch < len(r.Batches) {
@@ -715,14 +769,7 @@ func (f *FleetState) deliverNextRolloutBatchLocked(r *Rollout, now int64) {
 			count = len(r.DeviceIDs) - r.Delivered
 		}
 	}
-	params := map[string]any{"packageId": r.PackageID, "sha256": r.PkgSha256}
-	if r.Signature != "" {
-		params["signature"] = r.Signature
-	}
-	if r.KeyID != "" {
-		params["keyId"] = r.KeyID
-	}
-	raw, _ := json.Marshal(params)
+	cmdType, raw := rolloutCommand(r)
 	wave := r.NextBatch
 	if wave > len(r.Batches)-1 {
 		wave = len(r.Batches) - 1 // the flush wave folds into the last listed batch
@@ -736,7 +783,7 @@ func (f *FleetState) deliverNextRolloutBatchLocked(r *Rollout, now int64) {
 		}
 		f.queueCommandLocked(t, Command{
 			ID:        "c_" + randomHex(6),
-			Type:      "plugin.install",
+			Type:      cmdType,
 			Params:    raw,
 			IssuedBy:  "rollout:" + r.ID,
 			Ts:        now,

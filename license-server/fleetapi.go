@@ -425,6 +425,9 @@ func (f *FleetState) processCheckin(deviceID string, req *checkinRequest, ip str
 		if req.Terminal.Arch != nil {
 			t.Arch = *req.Terminal.Arch
 		}
+		// §5.3 rollout eligibility keys off the install type (user-dir only for
+		// app updates), so the reported value must land on the record.
+		t.InstallType = req.Terminal.InstallType
 		if req.Terminal.AppVersion != nil {
 			t.AppVersion = *req.Terminal.AppVersion
 		}

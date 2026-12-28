@@ -271,6 +271,45 @@ export async function render(el, ctx) {
         }, '安排更新') : null));
   });
   const appIsSystem = t.installType === 'system';
+
+  /* §5.3 应用更新符合性（与服务器同一规则的前端投影）+ 单终端直装 */
+  const verNum = (x) => String(x || '').split(/[-+]/)[0].split('.').map((s) => parseInt(s, 10) || 0);
+  const verLess = (a, b) => {
+    const aa = verNum(a), bb = verNum(b);
+    for (let i = 0; i < Math.max(aa.length, bb.length); i++) {
+      const x = aa[i] || 0, y = bb[i] || 0;
+      if (x !== y) return x < y;
+    }
+    return false;
+  };
+  const appUpdateCheck = (pkg) => {
+    if (!pkg || pkg.kind !== 'app' || !pkg.verified) return { ok: false, why: '没有已验证的程序包' };
+    if (t.installType !== 'user-dir') return { ok: false, why: '系统级安装无法远程更新应用' };
+    const plat = /windows/i.test(t.os || '') ? 'windows'
+      : /uos|linux|deepin|kylin/i.test(t.os || '') ? 'linux' : '';
+    if (plat && pkg.platform && plat !== pkg.platform) return { ok: false, why: `程序包平台（${pkg.platform}）与终端系统不符` };
+    const arch = { x86_64: 'x64', amd64: 'x64', x64: 'x64', arm64: 'arm64', aarch64: 'arm64' }[String(t.arch || '').toLowerCase()] || '';
+    if (arch && pkg.arch && arch !== pkg.arch) return { ok: false, why: `程序包架构（${pkg.arch}）与终端（${t.arch}）不符` };
+    if (!t.appVersion) return { ok: false, why: '终端尚未上报应用版本' };
+    if (!verLess(t.appVersion, pkg.version)) return { ok: false, why: '终端已是最新或更新的版本' };
+    return { ok: true };
+  };
+  const appChk = appUpdateCheck(latestAppPkg);
+  const queueAppUpdate = async () => {
+    try {
+      await api.post(`/api/admin/terminals/${encodeURIComponent(id)}/commands`, {
+        type: 'update.apply',
+        params: {
+          packageId: latestAppPkg.id, sha256: latestAppPkg.sha256, signature: latestAppPkg.signature,
+          keyId: latestAppPkg.keyId, version: latestAppPkg.version,
+          platform: latestAppPkg.platform, arch: latestAppPkg.arch,
+        },
+      }, { calibrate: true });
+      toast(`更新 ${latestAppPkg.version} 指令已排队，终端下次联系时执行并回传结果`, 'ok');
+      cmdTab.refresh();
+    } catch (e) { toast(`排队失败：${e.message}`, 'err'); }
+  };
+
   panels.upd = h('div', {},
     h('div', { class: 'grid-2' },
       h('section', { class: 'panel', style: 'margin-top:0' },
@@ -285,12 +324,15 @@ export async function render(el, ctx) {
           h('div', { class: 'panel-b', style: 'padding-top:2px' },
             kvRow('当前版本', h('span', { class: 'mono' }, `${t.appVersion || '—'}${latestAppPkg && latestAppPkg.version !== t.appVersion ? '' : ' · 已是最新'}`)),
             kvRow('安装类型', appIsSystem ? '系统级 · 无法远程更新应用' : '用户目录 · 可远程升级'),
-            kvRow('可用程序包', latestAppPkg ? h('span', { class: 'mono' }, `${latestAppPkg.name} ${latestAppPkg.version}`) : '—'))),
+            kvRow('可用程序包', latestAppPkg ? h('span', { class: 'mono' }, `${latestAppPkg.name} ${latestAppPkg.version}`, h('div', { class: 'cell-id' }, `${latestAppPkg.platform || '—'} · ${latestAppPkg.arch || '—'}${latestAppPkg.verified ? ` · 已验证 ${latestAppPkg.keyId || ''}` : ' · 未验证'}`)) : '—'),
+            kvRow('本次更新', appChk.ok
+              ? h('button', { class: 'btn btn-primary btn-sm', onclick: queueAppUpdate }, icon('i-download', 'ic ic-s'), '安装此更新')
+              : h('span', { style: 'color:var(--faint)' }, `不可远程安装 · ${appChk.why}`)))),
         appIsSystem
           ? h('div', { class: 'note-strip red', style: 'margin-top:12px' },
             icon('i-warn'),
-            h('span', {}, '系统级安装需人工处理：远程更新应用不可用；插件更新不受此限制。'))
-          : noteStrip('用户目录安装的应用可在维护窗口内远程升级；可在「更新与分发」创建分批任务。'))));
+            h('span', {}, '系统级安装需人工处理：应用不会远程更新（分发创建时即标记为不符合）；插件更新不受此限制。'))
+          : noteStrip('用户目录安装的应用可单台直接排队更新，也可在「更新与分发」创建分批任务（仅版本更旧、平台与架构匹配的终端会被纳入）。'))));
 
   /* ═══ 指令历史 ═══ */
   const cmdTab = buildCmdTab();

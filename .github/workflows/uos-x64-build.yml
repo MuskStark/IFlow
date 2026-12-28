@@ -199,7 +199,9 @@ jobs:
           # Sign the portable zip as a fleet `app` package (fleet-protocol.md §5.2): writes
           # <zip>.sig.json next to it and refreshes the .zip.sha256 sidecar in place.
           # (cwd is desktop/electron — hence the ../.. repo-root prefix.)
-          for portable_zip in ../dist-electron-uos-portable/iFlow-UOS-*-"${{ steps.version.outputs.version }}"-linux-*-portable.zip; do
+          # package-uos-portable.sh names the zip iFlow-UOS-<version>-linux-<arch>-portable.zip
+          # (no version-prefix dash), so the version glob must not carry one.
+          for portable_zip in ../dist-electron-uos-portable/iFlow-UOS-*"${{ steps.version.outputs.version }}"-linux-*-portable.zip; do
             ../../scripts/sign-release-package.sh "$portable_zip"
           done
 

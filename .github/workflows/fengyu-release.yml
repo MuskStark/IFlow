@@ -563,7 +563,9 @@ jobs:
           cp scripts/install.sh ../dist-electron-uos-portable/install.sh
           # Sign the portable zip as an `app` package (fleet-protocol.md §5.2): writes
           # <zip>.sig.json next to it and refreshes the .zip.sha256 sidecar in place.
-          for portable_zip in ../dist-electron-uos-portable/iFlow-UOS-*-"$FENGYU_RELEASE_VERSION"-linux-*-portable.zip; do
+          # package-uos-portable.sh names the zip iFlow-UOS-<version>-linux-<arch>-portable.zip
+          # (no version-prefix dash), so the version glob must not carry one.
+          for portable_zip in ../dist-electron-uos-portable/iFlow-UOS-*"$FENGYU_RELEASE_VERSION"-linux-*-portable.zip; do
             ../../scripts/sign-release-package.sh "$portable_zip"
           done
 

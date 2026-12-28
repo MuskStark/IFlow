@@ -1,6 +1,5 @@
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { app } from 'electron'
 import {
   isWindowsPortable,
   checkPortableUpdate,
@@ -19,7 +18,8 @@ import {
 import { configureUpdateFeed, updateApiBase, updateDownloadPageUrl, validateUpdateApiBase, GITHUB_RELEASES_URL, GITHUB_OWNER_REPO, type UpdateFeedOutcome } from '../updater/update-feed'
 import { readSignedReleaseFlag } from '../updater/auto-updater'
 import { logUpdate } from '../updater/update-log'
-import { markUpdateInstallRestart } from '../desktop/graceful-quit'
+import { markUpdateInstallRestart, quitForReplaceScript } from '../desktop/graceful-quit'
+import { acquireUpdateJobBusy, releaseUpdateJobBusy } from '../updater/update-job-state'
 
 /**
  * Renderer-driven update flow, distinct from the startup check in `auto-updater.ts`.
@@ -49,9 +49,6 @@ export type UpdateInstallResult =
   | { action: 'manual'; releaseUrl: string }
 
 let progressWired = false
-// One install at a time: double-invoking would run two checks + two consent dialogs and race
-// two downloads (the portable path would even apply twice via two detached replace bats).
-let installInFlight = false
 
 export function registerUpdateIpc(waitForChannel: () => Promise<void> = () => Promise.resolve()): void {
   // Wire progress/state pushes once. autoUpdater is a process-wide singleton, so the listeners
@@ -155,17 +152,27 @@ export function registerUpdateIpc(waitForChannel: () => Promise<void> = () => Pr
 
   // User-consented install. Reaches here only after the renderer's "update now" click.
   // Re-entry guard: a second invoke while one is in flight fails fast — no second check,
-  // consent dialog, download, or portable replace bat.
+  // consent dialog, download, or portable replace bat. The guard is the process-wide busy
+  // latch (updater/update-job-state.ts) shared with the fleet bridge ops (browser/shell-ops.ts):
+  // two pipelines must never overlap — they would double-arm the replace scripts.
   ipcMain.handle('update:download-install', async (): Promise<UpdateInstallResult> => {
     await waitForChannel()
-    if (installInFlight) {
-      throw new Error('an update download/install is already in progress')
+    if (!acquireUpdateJobBusy('manual')) {
+      throw new Error('an update download/install is already in progress (shell busy)')
     }
-    installInFlight = true
     try {
-      return await downloadAndInstall()
-    } finally {
-      installInFlight = false
+      const result = await downloadAndInstall()
+      if (result.action !== 'restarting') {
+        // Manual-download fallback / declined consent: nothing was armed — release the latch so
+        // a retry (or a fleet job) can proceed. A 'restarting' result KEEPS the latch: the app
+        // is handing over to the installer/replace script, and a second pipeline would corrupt
+        // the armed handover.
+        releaseUpdateJobBusy('manual')
+      }
+      return result
+    } catch (err) {
+      releaseUpdateJobBusy('manual')
+      throw err
     }
   })
 }
@@ -224,28 +231,11 @@ async function downloadAndInstall(): Promise<UpdateInstallResult> {
           `${pre.filesSkipped} locked file(s) left to the replace script`,
       )
       releasePortableUpdate()
-      // app.quit() triggers before-quit → the backend tree is force-killed (the graceful-quit
-      // handler skips its wait for update restarts via markUpdateInstallRestart) → the armed
-      // bat waits for this PID to exit, robocopies the remainder, and relaunches iFlow.exe.
-      markUpdateInstallRestart()
-      // A renderer beforeunload (FlowBuilder's unsaved-changes guard) silently vetoes window
-      // close in Electron and ABORTS app.quit() — the shell process would linger while the
-      // replace bat waits on its PID forever (the stuck "find <pid>" console). destroy()
-      // bypasses close/beforeunload entirely; backend teardown still runs via before-quit.
-      const windows = BrowserWindow.getAllWindows()
-      logUpdate(`[install] destroying ${windows.length} window(s) and quitting for the replace script`)
-      for (const win of windows) {
-        if (!win.isDestroyed()) win.destroy()
-      }
-      logUpdate('[install] windows destroyed; calling app.quit()')
-      app.quit()
-      // Backstop: if anything else still vetoes the quit, exit hard so the replace bat is
-      // never left waiting on a live PID. before-quit has already force-killed the backend.
-      setTimeout(() => {
-        logUpdate('[install] quit did not complete within 10s — hard-exiting via app.exit(0)')
-        app.exit(0)
-      }, 10_000).unref()
-      logUpdate('[install] app.quit() issued; hard-exit backstop armed (10s)')
+      // Hand the shell over to the armed bat: markUpdateInstallRestart (the graceful-quit
+      // handler force-kills the backend instead of waiting), destroy the windows (a renderer
+      // beforeunload would silently veto app.quit() and leave the replace bat waiting on this
+      // PID forever), quit, and keep the 10s hard-exit backstop.
+      quitForReplaceScript()
       return { action: 'restarting' }
     } catch (err) {
       console.error('[updater] portable download-install failed:', err)
@@ -340,28 +330,11 @@ async function installLinuxPortable(): Promise<UpdateInstallResult> {
     armLinuxPortableUpdate(extractDir)
     broadcast('update:state', { state: 'installing' })
     releaseLinuxPortableUpdate()
-    // app.quit() triggers before-quit → the backend tree is force-killed (the graceful-quit
-    // handler skips its wait for update restarts via markUpdateInstallRestart) → the armed sh
-    // script waits for this PID to exit, sweeps JVMs still running from the app dir, swaps the
-    // directories, and relaunches fengyu-desktop --no-sandbox.
-    markUpdateInstallRestart()
-    // A renderer beforeunload (FlowBuilder's unsaved-changes guard) silently vetoes window
-    // close in Electron and ABORTS app.quit() — destroy() bypasses close/beforeunload entirely;
-    // backend teardown still runs via before-quit.
-    const windows = BrowserWindow.getAllWindows()
-    logUpdate(`[install] destroying ${windows.length} window(s) and quitting for the replace script`)
-    for (const win of windows) {
-      if (!win.isDestroyed()) win.destroy()
-    }
-    logUpdate('[install] windows destroyed; calling app.quit()')
-    app.quit()
-    // Backstop: if anything else still vetoes the quit, exit hard so the replace script is
-    // never left waiting on a live PID. before-quit has already force-killed the backend.
-    setTimeout(() => {
-      logUpdate('[install] quit did not complete within 10s — hard-exiting via app.exit(0)')
-      app.exit(0)
-    }, 10_000).unref()
-    logUpdate('[install] app.quit() issued; hard-exit backstop armed (10s)')
+    // Hand the shell over to the armed sh script: markUpdateInstallRestart (the graceful-quit
+    // handler force-kills the backend instead of waiting), destroy the windows (a renderer
+    // beforeunload would silently veto app.quit() and leave the replace script waiting on this
+    // PID forever), quit, and keep the 10s hard-exit backstop.
+    quitForReplaceScript()
     return { action: 'restarting' }
   } catch (err) {
     console.error('[updater] linux portable download-install failed:', err)

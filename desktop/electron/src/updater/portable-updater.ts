@@ -151,33 +151,63 @@ export async function downloadAndExtractPortable(
 
   try {
     await downloadFileTo(info.zipUrl, zipPath, info.sha256, onProgress, fetchImpl)
-    mkdirSync(extractDir, { recursive: true })
-    logUpdate(`[extract] extracting zip via tar into ${extractDir}`)
-    // Windows 10 1803+ ships bsdtar as tar.exe; it handles .zip archives natively.
-    const result = spawnSync('tar', ['-xf', zipPath, '-C', extractDir], { windowsHide: true })
-    if (result.status !== 0) {
-      logUpdate(`[extract] FAILED: tar exit ${result.status}: ${String(result.stderr || result.stdout).slice(0, 500)}`)
-      throw new Error(
-        `tar extraction failed (status ${result.status}): ${String(result.stderr || result.stdout)}`,
-      )
-    }
-    // The zip may extract into a top-level folder (iFlow-<version>-win-x64-portable/) or flat.
-    const exeFlat = join(extractDir, 'iFlow.exe')
-    if (existsSync(exeFlat)) {
-      logUpdate(`[extract] staged new tree (flat layout) at ${extractDir}`)
-      return extractDir
-    }
-    const nested = findNestedExe(extractDir)
-    if (nested) {
-      logUpdate(`[extract] staged new tree (nested layout) at ${dirname(nested)}`)
-      return dirname(nested)
-    }
-    logUpdate(`[extract] FAILED: no iFlow.exe in the extracted archive`)
-    throw new Error('Extracted archive does not contain iFlow.exe')
+    return extractZipTree(zipPath, extractDir)
   } finally {
     // The zip file itself is no longer needed; keep the extracted dir for applyPortableUpdate.
     try { rmSync(zipPath, { force: true }) } catch { /* ignore */ }
   }
+}
+
+/**
+ * Shared extraction + sanity-check tail of BOTH staging entry points
+ * (downloadAndExtractPortable for the manual flow, extractLocalPortableZip for the fleet
+ * flow): extract `zipPath` into `extractDir` via the system tar and return the directory that
+ * actually holds `iFlow.exe` (the archive may be flat or one folder nested).
+ */
+function extractZipTree(zipPath: string, extractDir: string): string {
+  mkdirSync(extractDir, { recursive: true })
+  logUpdate(`[extract] extracting zip via tar into ${extractDir}`)
+  // Windows 10 1803+ ships bsdtar as tar.exe; it handles .zip archives natively.
+  const result = spawnSync('tar', ['-xf', zipPath, '-C', extractDir], { windowsHide: true })
+  if (result.status !== 0) {
+    logUpdate(`[extract] FAILED: tar exit ${result.status}: ${String(result.stderr || result.stdout).slice(0, 500)}`)
+    throw new Error(
+      `tar extraction failed (status ${result.status}): ${String(result.stderr || result.stdout)}`,
+    )
+  }
+  // The zip may extract into a top-level folder (iFlow-<version>-win-x64-portable/) or flat.
+  const exeFlat = join(extractDir, 'iFlow.exe')
+  if (existsSync(exeFlat)) {
+    logUpdate(`[extract] staged new tree (flat layout) at ${extractDir}`)
+    return extractDir
+  }
+  const nested = findNestedExe(extractDir)
+  if (nested) {
+    logUpdate(`[extract] staged new tree (nested layout) at ${dirname(nested)}`)
+    return dirname(nested)
+  }
+  logUpdate(`[extract] FAILED: no iFlow.exe in the extracted archive`)
+  throw new Error('Extracted archive does not contain iFlow.exe')
+}
+
+/**
+ * Stage a portable update from a LOCAL, already-downloaded and already-verified zip (the fleet
+ * channel hands one over after its own sha256/signature checks — see fleet-protocol.md §5.5 and
+ * browser/shell-ops.ts). Extracts it into `<staging>/extracted` and returns the tree directory
+ * that holds `iFlow.exe`, feeding the SAME replace pipeline the manual flow uses
+ * (armPortableUpdate → preCopyPortable → releasePortableUpdate → quitForReplaceScript).
+ *
+ * When the zip already lives inside an `update-staging-*` directory that dir is reused as the
+ * staging root (the manual flow's layout); otherwise a fresh one is created. The zip itself is
+ * deliberately NOT deleted here: the fleet archive belongs to the backend's
+ * `fleet/downloads/` directory and its cleanup policy, not to the replace script — only the
+ * staging tree is swept after the swap.
+ */
+export function extractLocalPortableZip(zipPath: string): string {
+  const stagingRoot = findStagingRootShared(zipPath, windowsPath)
+    ?? mkdtempSync(windowsPath.join(runtimeRoot(), 'update-staging-'))
+  logUpdate(`[extract] staging dir ${stagingRoot} (local archive ${zipPath})`)
+  return extractZipTree(zipPath, join(stagingRoot, 'extracted'))
 }
 
 export interface PreCopyResult {

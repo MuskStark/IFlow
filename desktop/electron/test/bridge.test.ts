@@ -17,6 +17,7 @@ async function freePort(): Promise<number> {
 // We test the bridge as a real HTTP round-trip: start the listener, then fetch.
 const handleBrowserOp = vi.fn()
 const handleKioskOp = vi.fn()
+const handleShellOp = vi.fn()
 const kioskCloseAll = vi.fn()
 vi.mock('../src/browser/handlers', () => ({ handleBrowserOp: (...a: unknown[]) => handleBrowserOp(...a) }))
 vi.mock('../src/browser/session', () => ({ BrowserSession: class {
@@ -30,12 +31,14 @@ vi.mock('../src/kiosk/kiosk-ipc', () => ({ handleKioskOp: (...a: unknown[]) => h
 vi.mock('../src/kiosk/kiosk-manager', () => ({ KioskManager: class {
   closeAll = kioskCloseAll
 } }))
+// The shell ops (fleet app_restart/app_update_apply) arm real quit handovers — double them.
+vi.mock('../src/browser/shell-ops', () => ({ handleShellOp: (...a: unknown[]) => handleShellOp(...a) }))
 
 const { startBrowserBridge } = await import('../src/browser/bridge')
 
 describe('startBrowserBridge', () => {
   let bridge: { port: number; token: string; close: () => void } | null = null
-  beforeEach(() => { handleBrowserOp.mockReset(); handleKioskOp.mockReset(); kioskCloseAll.mockReset() })
+  beforeEach(() => { handleBrowserOp.mockReset(); handleKioskOp.mockReset(); handleShellOp.mockReset(); kioskCloseAll.mockReset() })
   afterEach(() => { bridge?.close(); bridge = null })
 
   it('rejects requests with no/wrong token', async () => {
@@ -146,6 +149,73 @@ describe('startBrowserBridge', () => {
     expect(handleKioskOp).toHaveBeenCalledTimes(1) // still only the kiosk_eval call
     expect(handleBrowserOp).toHaveBeenCalledTimes(1)
     expect(String(handleBrowserOp.mock.calls[0][1])).toBe('kiosk_monitor')
+  })
+
+  it('routes the shell ops (app_restart / app_update_apply) to the fleet dispatcher', async () => {
+    bridge = await startBrowserBridge({} as never)
+    handleShellOp.mockResolvedValue({ success: true, summary: 'restart armed (reason: fleet)' })
+    const invoke = (method: string, params: Record<string, unknown>) => fetch(`http://127.0.0.1:${bridge!.port}/invoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Browser-Token': bridge!.token },
+      body: JSON.stringify({ method, params }),
+    }).then((res) => res.json())
+
+    const restarted = await invoke('app_restart', { reason: 'fleet' })
+    expect(restarted).toMatchObject({ success: true, summary: 'restart armed (reason: fleet)' })
+    expect(handleShellOp).toHaveBeenCalledWith('app_restart', { reason: 'fleet' })
+
+    const applied = await invoke('app_update_apply', {
+      filePath: '/home/u/.fengyu/fleet/downloads/iFlow-4.0.9-win32-x64-portable.zip',
+      sha256: 'a'.repeat(64),
+      version: '4.0.9',
+      kind: 'portable-zip',
+    })
+    expect(applied.success).toBe(true)
+    expect(handleShellOp).toHaveBeenCalledTimes(2)
+    expect(String(handleShellOp.mock.calls[1][0])).toBe('app_update_apply')
+    expect(handleShellOp.mock.calls[1][1]).toMatchObject({ version: '4.0.9', kind: 'portable-zip' })
+    // Shell ops must never reach the browser or kiosk dispatchers.
+    expect(handleBrowserOp).not.toHaveBeenCalled()
+    expect(handleKioskOp).not.toHaveBeenCalled()
+  })
+
+  it('rejects shell ops with a wrong token like every other bridge op', async () => {
+    bridge = await startBrowserBridge({} as never)
+    const res = await fetch(`http://127.0.0.1:${bridge.port}/invoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Browser-Token': 'wrong' },
+      body: JSON.stringify({ method: 'app_restart', params: { reason: 'fleet' } }),
+    })
+    expect(res.status).toBe(401)
+    expect(handleShellOp).not.toHaveBeenCalled()
+  })
+
+  it('does not block the bridge queue on a shell op whose handover continues in the background', async () => {
+    bridge = await startBrowserBridge({} as never)
+    // Simulate the arm-and-return contract: the op resolves immediately, but its quit handover
+    // (like finishFleetApply / destroyWindowsAndQuitForRestart) keeps running afterwards.
+    let handoverDone = false
+    handleShellOp.mockImplementation(async () => {
+      setTimeout(() => { handoverDone = true }, 80)
+      return { success: true, summary: 'armed' }
+    })
+    const shell = await fetch(`http://127.0.0.1:${bridge!.port}/invoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Browser-Token': bridge!.token },
+      body: JSON.stringify({ method: 'app_restart', params: { reason: 'fleet' } }),
+    })
+    expect((await shell.json()).success).toBe(true)
+
+    // A later browser op must run while the simulated handover is still pending.
+    handleBrowserOp.mockResolvedValue({ success: true, summary: 'ok' })
+    const browser = await fetch(`http://127.0.0.1:${bridge!.port}/invoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Browser-Token': bridge!.token },
+      body: JSON.stringify({ method: 'browser_close', params: {} }),
+    })
+    expect((await browser.json()).success).toBe(true)
+    expect(handoverDone).toBe(false) // the handover did not hold the queue hostage
+    await vi.waitFor(() => expect(handoverDone).toBe(true))
   })
 
   it('honours a pinned port and token from opts', async () => {

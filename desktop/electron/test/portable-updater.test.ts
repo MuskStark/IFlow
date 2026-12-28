@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 /**
  * Unit tests for the Windows portable self-updater (`src/updater/portable-updater.ts`).
@@ -470,6 +470,88 @@ describe('preCopyPortable', () => {
     const result = await preCopyPortable('C:\\iFlow\\.fengyu\\update-staging-x\\extracted', (p) => progress.push(p))
     expect(result).toEqual({ filesCopied: 0, filesSkipped: 0, bytesCopied: 0 })
     expect(progress).toEqual([])
+  })
+})
+
+describe('extractLocalPortableZip — local-archive staging for the fleet apply', () => {
+  // Path normalizer: the module mixes platform `join` (posix on this host) with win32 joins,
+  // so containment-style assertions compare on normalized separators.
+  const norm = (p: string) => p.split(/[\\/]+/).join('\\')
+  const STAGING = 'C:\\iFlow\\.fengyu\\update-staging-fleet'
+  const EXTRACTED = `${STAGING}\\extracted`
+  const ZIP_IN_STAGING = `${STAGING}\\portable.zip`
+  const ZIP_OUTSIDE = 'C:\\downloads\\iFlow-4.0.9-win32-x64-portable.zip'
+  // existsSync override for this describe (restored to the file-level default afterwards).
+  const exeExists = { value: null as string | null }
+
+  beforeEach(async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    const fs = await import('node:fs')
+    ;(fs.existsSync as ReturnType<typeof vi.fn>).mockImplementation(
+      (p: string) => exeExists.value !== null && norm(p) === norm(exeExists.value),
+    )
+  })
+
+  afterEach(async () => {
+    const fs = await import('node:fs')
+    ;(fs.existsSync as ReturnType<typeof vi.fn>).mockImplementation((p: string) => {
+      if (typeof p === 'string' && p.endsWith('fengyu-portable-zip')) return PORTABLE_MARKER_EXISTS.value
+      if (typeof p === 'string' && p.endsWith('Uninstall iFlow.exe')) return NSIS_UNINSTALLER_EXISTS.value
+      return false
+    })
+  })
+
+  it('reuses an update-staging-* root the zip already lives under (manual-flow layout)', async () => {
+    exeExists.value = `${EXTRACTED}\\iFlow.exe`
+    const { extractLocalPortableZip } = await import('../src/updater/portable-updater')
+    const dir = extractLocalPortableZip(ZIP_IN_STAGING)
+    expect(norm(dir)).toBe(norm(EXTRACTED))
+    const cp = await import('node:child_process')
+    expect(norm(String((cp.spawnSync as ReturnType<typeof vi.fn>).mock.calls[0][1][3]))).toBe(norm(EXTRACTED))
+    expect(cp.spawnSync).toHaveBeenCalledWith('tar', ['-xf', ZIP_IN_STAGING, '-C', expect.any(String)], { windowsHide: true })
+    const fs = await import('node:fs')
+    expect(fs.mkdtempSync).not.toHaveBeenCalled()
+    // The archive is NOT deleted: a fleet zip belongs to the backend's fleet/downloads cleanup,
+    // and the manual flow deletes its own zip in downloadAndExtractPortable's finally.
+    expect(fs.rmSync).not.toHaveBeenCalled()
+  })
+
+  it('creates a fresh update-staging-* dir when the zip lives outside one (fleet archive)', async () => {
+    // The mkdtemp mock answers 'C:\\Temp\\fengyu-update' — the extract dir is under THAT root.
+    exeExists.value = 'C:\\Temp\\fengyu-update\\extracted\\iFlow.exe'
+    const { extractLocalPortableZip } = await import('../src/updater/portable-updater')
+    const dir = extractLocalPortableZip(ZIP_OUTSIDE)
+    const fs = await import('node:fs')
+    expect(fs.mkdtempSync).toHaveBeenCalledWith('C:\\iFlow\\.fengyu\\update-staging-')
+    expect(norm(dir)).toBe(norm('C:\\Temp\\fengyu-update\\extracted'))
+    expect(fs.rmSync).not.toHaveBeenCalled()
+  })
+
+  it('tolerates one nesting level (iFlow.exe one folder down)', async () => {
+    exeExists.value = `${EXTRACTED}\\iFlow-4.0.9-win-x64-portable\\iFlow.exe`
+    const fs = await import('node:fs')
+    ;(fs.readdirSync as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => ['iFlow-4.0.9-win-x64-portable'],
+    )
+    const { extractLocalPortableZip } = await import('../src/updater/portable-updater')
+    const dir = extractLocalPortableZip(ZIP_IN_STAGING)
+    expect(norm(dir)).toBe(norm(`${EXTRACTED}\\iFlow-4.0.9-win-x64-portable`))
+  })
+
+  it('throws when tar fails and when the archive carries no iFlow.exe', async () => {
+    const cp = await import('node:child_process')
+    ;(cp.spawnSync as ReturnType<typeof vi.fn>).mockImplementationOnce(() => ({
+      status: 1,
+      stdout: '',
+      stderr: 'tar: error',
+    }))
+    const { extractLocalPortableZip } = await import('../src/updater/portable-updater')
+    await expect(Promise.resolve().then(() => extractLocalPortableZip(ZIP_IN_STAGING))).rejects.toThrow(
+      /tar extraction failed/,
+    )
+
+    exeExists.value = null
+    expect(() => extractLocalPortableZip(ZIP_IN_STAGING)).toThrow(/does not contain iFlow\.exe/)
   })
 })
 

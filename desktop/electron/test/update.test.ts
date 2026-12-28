@@ -47,7 +47,8 @@ vi.mock('node:fs', () => ({
   readFileSync: vi.fn(() => 'deb'),
 }))
 vi.mock('electron', () => ({
-  app: { quit: vi.fn() },
+  // app.exit backs the 10s hard-exit timer inside quitForReplaceScript (graceful-quit.ts).
+  app: { quit: vi.fn(), exit: vi.fn() },
   dialog: { showMessageBoxSync: vi.fn(() => 0) },
   ipcMain: {
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn)),
@@ -239,11 +240,12 @@ describe('update:download-install (Windows/Linux)', () => {
     expect(autoUpdater.downloadUpdate).toHaveBeenCalledTimes(1)
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1)
 
-    // The guard resets after completion — a later install runs normally.
-    autoUpdater.checkForUpdates.mockResolvedValue(UPDATE_AVAILABLE)
-    const second = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
-    expect(second.action).toBe('restarting')
-    expect(dialog.showMessageBoxSync).toHaveBeenCalledTimes(2)
+    // The busy latch does NOT reset after a restart-issuing install completes: the app is
+    // handing over to the installer/replace script, and a second pipeline would double-arm it.
+    await expect(handlers.get('update:download-install')!({ sender: {} })).rejects.toThrow(
+      /already in progress/,
+    )
+    expect(dialog.showMessageBoxSync).toHaveBeenCalledTimes(1)
   })
 
   it('refuses the native install on an unsigned build — manual download, no consent dialog', async () => {
@@ -658,6 +660,78 @@ describe('update (Linux/UOS portable — digest-verified exception to the unsign
     expect(sentMessages).toContainEqual(
       expect.objectContaining({ channel: 'update:state', payload: expect.objectContaining({ state: 'error' }) }),
     )
+  })
+})
+
+describe('busy latch shared with the fleet shell ops (updater/update-job-state.ts)', () => {
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    ;(process as { resourcesPath?: string }).resourcesPath = '/fake/resources'
+    process.env.FENGYU_UPDATE_API_BASE = 'http://proxy.local:8088'
+    linuxPortableMode.value = true
+    signedRelease.value = false
+  })
+
+  it('holds the latch while an install is in flight, releases it on the manual fallback', async () => {
+    const { isUpdateJobBusy, acquireUpdateJobBusy, releaseUpdateJobBusy } = await import(
+      '../src/updater/update-job-state'
+    )
+    // A fleet app_update_apply must be refused while the manual install is running.
+    let releaseCheck!: (value: unknown) => void
+    linuxPortableCheck.mockImplementation(
+      () => new Promise((resolve) => { releaseCheck = resolve }),
+    )
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const first = handlers.get('update:download-install')!({ sender: {} })
+    // Let the handler reach its in-flight state (waitForChannel + acquire are async steps).
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(isUpdateJobBusy()).toBe(true)
+    expect(acquireUpdateJobBusy('fleet-apply')).toBe(false) // fleet ops see the shell as busy
+
+    releaseCheck(null) // no update on the feed → manual-download fallback, nothing armed
+    const result = (await first) as { action: string }
+    expect(result.action).toBe('manual')
+    expect(isUpdateJobBusy()).toBe(false) // released: a retry / fleet job may proceed
+    expect(acquireUpdateJobBusy('fleet-apply')).toBe(true)
+    releaseUpdateJobBusy('fleet-apply')
+  })
+
+  it('releases the latch when the pipeline fails instead of arming', async () => {
+    const { isUpdateJobBusy } = await import('../src/updater/update-job-state')
+    linuxPortableCheck.mockRejectedValue(new Error('no verifiable SHA-256 digest'))
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    // The portable branch converts its own pipeline failure into the manual fallback —
+    // nothing was armed, so the latch must be released either way.
+    const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
+    expect(result.action).toBe('manual')
+    expect(isUpdateJobBusy()).toBe(false)
+    const { app } = await import('electron')
+    expect(app.quit).not.toHaveBeenCalled()
+  })
+
+  it('keeps the latch when the portable pipeline hands the shell over (quitForReplaceScript)', async () => {
+    const { isUpdateJobBusy } = await import('../src/updater/update-job-state')
+    linuxPortableCheck.mockResolvedValue({
+      version: '9.9.9',
+      zipUrl: 'http://proxy.local:8088/pkg.zip',
+      sha256: 'c'.repeat(64),
+      releaseUrl: 'http://proxy.local:8088/files',
+      releaseName: 'iFlow 9.9.9',
+    })
+    const { registerUpdateIpc } = await import('../src/ipc/update')
+    registerUpdateIpc()
+
+    const result = (await handlers.get('update:download-install')!({ sender: {} })) as { action: string }
+    expect(result.action).toBe('restarting')
+    // The extracted quit choreography ran: windows destroyed, quit requested, latch held.
+    expect(allWindows[0].destroy).toHaveBeenCalledTimes(1)
+    const { app } = await import('electron')
+    expect(app.quit).toHaveBeenCalledTimes(1)
+    expect(isUpdateJobBusy()).toBe(true)
   })
 })
 

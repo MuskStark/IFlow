@@ -4,6 +4,7 @@ import { app } from 'electron'
 import { genToken } from '../util/token'
 import type { BrowserSession } from './session'
 import { handleBrowserOp } from './handlers'
+import { handleShellOp } from './shell-ops'
 import { BrowserSessionHub } from './session-hub'
 import { KioskManager } from '../kiosk/kiosk-manager'
 import { handleKioskOp } from '../kiosk/kiosk-ipc'
@@ -92,6 +93,7 @@ export function startBrowserBridge(session: BrowserSession, opts: BrowserBridgeO
               || op === 'kiosk_remove_inject' || op === 'kiosk_set_zoom') {
               return handleKioskOp(kiosks, op, safeParams)
             }
+            if (op === 'app_restart' || op === 'app_update_apply') return handleShellOp(op, safeParams)
             if (op === 'browser_contexts') return sessions.listContexts(safeParams)
             if (op === 'browser_new_context') return sessions.newContext(safeParams)
             if (op === 'browser_select_context') return sessions.selectContext(safeParams)

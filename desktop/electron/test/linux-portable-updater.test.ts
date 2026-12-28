@@ -434,6 +434,63 @@ describe('armLinuxPortableUpdate / releaseLinuxPortableUpdate — replace-script
   })
 })
 
+describe('extractLocalLinuxPortableZip — local-archive staging for the fleet apply', () => {
+  const STAGING = '/home/u/.fengyu/update-staging-x'
+  const EXTRACTED = `${STAGING}/extracted`
+
+  it('reuses an update-staging-* root the zip already lives under and leaves the archive in place', async () => {
+    EXE_FLAT_EXISTS.value = true
+    const { extractLocalLinuxPortableZip } = await import('../src/updater/linux-portable-updater')
+    const dir = extractLocalLinuxPortableZip(`${STAGING}/portable.zip`)
+    expect(dir).toBe(EXTRACTED)
+    const cp = await import('node:child_process')
+    expect(cp.spawnSync).toHaveBeenCalledWith(
+      'unzip',
+      ['-q', '-o', `${STAGING}/portable.zip`, '-d', EXTRACTED],
+    )
+    const fs = await import('node:fs')
+    expect(fs.mkdtempSync).not.toHaveBeenCalled()
+    // The archive is NOT deleted: a fleet zip belongs to the backend's fleet/downloads cleanup,
+    // and the manual flow deletes its own zip in downloadAndExtractLinuxPortable's finally.
+    expect(fs.rmSync).not.toHaveBeenCalled()
+  })
+
+  it('creates a fresh update-staging-* dir when the zip lives outside one (fleet archive)', async () => {
+    EXE_FLAT_EXISTS.value = true
+    const { extractLocalLinuxPortableZip } = await import('../src/updater/linux-portable-updater')
+    const dir = extractLocalLinuxPortableZip('/tmp/iFlow-UOS-4.1.0-linux-x64-portable.zip')
+    // The mkdtemp mock answers '/home/u/.fengyu/update-staging-x'.
+    expect(dir).toBe(EXTRACTED)
+    const fs = await import('node:fs')
+    expect(fs.mkdtempSync).toHaveBeenCalledWith('/home/u/.fengyu/update-staging-')
+  })
+
+  it('tolerates one nesting level (fengyu-desktop one folder down)', async () => {
+    EXE_FLAT_EXISTS.value = false
+    NESTED_DIR_ENTRY.value = 'iFlow-UOS-4.1.0-linux-x64-portable'
+    const { extractLocalLinuxPortableZip } = await import('../src/updater/linux-portable-updater')
+    const dir = extractLocalLinuxPortableZip(`${STAGING}/portable.zip`)
+    expect(dir).toBe(`${EXTRACTED}/iFlow-UOS-4.1.0-linux-x64-portable`)
+  })
+
+  it('throws when unzip fails and when the archive carries no fengyu-desktop', async () => {
+    const cp = await import('node:child_process')
+    ;(cp.spawnSync as ReturnType<typeof vi.fn>).mockImplementationOnce(() => ({
+      status: 1,
+      stdout: '',
+      stderr: 'unzip: cannot find zipfile',
+    }))
+    const { extractLocalLinuxPortableZip } = await import('../src/updater/linux-portable-updater')
+    expect(() => extractLocalLinuxPortableZip(`${STAGING}/portable.zip`)).toThrow(/unzip extraction failed/)
+
+    EXE_FLAT_EXISTS.value = false
+    NESTED_DIR_ENTRY.value = ''
+    expect(() => extractLocalLinuxPortableZip(`${STAGING}/portable.zip`)).toThrow(
+      /does not contain fengyu-desktop/,
+    )
+  })
+})
+
 describe('downloadAndExtractLinuxPortable — staging + extraction', () => {
   // Digest of the 4 zero bytes the fake fetch serves (sha256 of Uint8Array(4)) — the mandatory
   // digest gate must PASS for the staging/extraction logic to be reached.

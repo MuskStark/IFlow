@@ -1,6 +1,7 @@
-import { app } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import type { ChildProcess } from 'node:child_process'
 import type { BackendChild } from '../backend/supervisor'
+import { logUpdate } from '../updater/update-log'
 
 /**
  * Graceful-quit orchestration for the spawned backend, used by main.ts's before-quit handler.
@@ -33,6 +34,44 @@ let updateInstallRestartPending = false
  */
 export function markUpdateInstallRestart(): void {
   updateInstallRestartPending = true
+}
+
+/**
+ * Destroy every window and quit, handing the shell over to a detached successor (the portable
+ * replace script, or an app.relaunch of the same executable). destroy() — not close() — bypasses
+ * a renderer beforeunload (e.g. FlowBuilder's unsaved-changes guard) that would otherwise silently
+ * veto app.quit() and leave the successor waiting on a live PID forever; the backend teardown
+ * still runs via before-quit. The 10 s hard-exit backstop covers anything else that might veto or
+ * stall the quit.
+ *
+ * Used by BOTH handover kinds (extracted here so the manual renderer flow in ipc/update.ts and the
+ * fleet flow in browser/shell-ops.ts cannot drift apart):
+ *   - quitForReplaceScript() — update handover: also marks the update-install-restart flag so the
+ *     backend tree is force-killed immediately instead of sitting out the graceful-shutdown wait.
+ *   - restart (app_restart) — plain restart: NO mark, so the backend still gets its graceful
+ *     SIGTERM/shutdown window before the shell relaunches.
+ */
+export function destroyWindowsAndQuitForRestart(): void {
+  const windows = BrowserWindow.getAllWindows()
+  logUpdate(`[quit] destroying ${windows.length} window(s) for the shell handover`)
+  for (const win of windows) {
+    if (!win.isDestroyed()) win.destroy()
+  }
+  logUpdate('[quit] windows destroyed; calling app.quit()')
+  app.quit()
+  // Backstop: if anything else still vetoes the quit, exit hard so the successor (replace script
+  // or relaunch) is never left waiting on a live PID.
+  setTimeout(() => {
+    logUpdate('[quit] quit did not complete within 10s — hard-exiting via app.exit(0)')
+    app.exit(0)
+  }, 10_000).unref()
+  logUpdate('[quit] app.quit() issued; hard-exit backstop armed (10s)')
+}
+
+/** Update handover: mark the install-restart flag (skip the backend grace window), then quit. */
+export function quitForReplaceScript(): void {
+  markUpdateInstallRestart()
+  destroyWindowsAndQuitForRestart()
 }
 
 export interface GracefulQuitOptions {

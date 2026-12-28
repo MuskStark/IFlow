@@ -199,35 +199,62 @@ export async function downloadAndExtractLinuxPortable(
   try {
     // info.sha256 is non-null by policy (mandatory digest); downloadFileTo verifies it.
     await downloadFileTo(info.zipUrl, zipPath, info.sha256, onProgress, fetchImpl)
-    mkdirSync(extractDir, { recursive: true })
-    logUpdate(`[extract] extracting zip via unzip into ${extractDir}`)
-    // Info-ZIP unzip is present on every Debian-based UOS image; -o overwrites a leftover
-    // staging tree, -q keeps the log readable.
-    const result = spawnSync('unzip', ['-q', '-o', zipPath, '-d', extractDir])
-    if (result.status !== 0) {
-      logUpdate(`[extract] FAILED: unzip exit ${result.status}: ${String(result.stderr || result.stdout).slice(0, 500)}`)
-      throw new Error(
-        `unzip extraction failed (status ${result.status}): ${String(result.stderr || result.stdout)}`,
-      )
-    }
-    // Our CI zip is flat (tree at the archive root); tolerate one nesting level for hand-made
-    // archives, mirroring the Windows pipeline.
-    const exeFlat = posix.join(extractDir, 'fengyu-desktop')
-    if (existsSync(exeFlat)) {
-      logUpdate(`[extract] staged new tree (flat layout) at ${extractDir}`)
-      return extractDir
-    }
-    const nested = findNestedExe(extractDir)
-    if (nested) {
-      logUpdate(`[extract] staged new tree (nested layout) at ${dirname(nested)}`)
-      return dirname(nested)
-    }
-    logUpdate(`[extract] FAILED: no fengyu-desktop in the extracted archive`)
-    throw new Error('Extracted archive does not contain fengyu-desktop')
+    return extractZipTree(zipPath, extractDir)
   } finally {
     // The zip file itself is no longer needed; keep the extracted dir for the replace script.
     try { rmSync(zipPath, { force: true }) } catch { /* ignore */ }
   }
+}
+
+/**
+ * Shared extraction + sanity-check tail of BOTH staging entry points
+ * (downloadAndExtractLinuxPortable for the manual flow, extractLocalLinuxPortableZip for the
+ * fleet flow): extract `zipPath` into `extractDir` via Info-ZIP unzip and return the directory
+ * that actually holds `fengyu-desktop` (our CI zip is flat; one nesting level is tolerated).
+ */
+function extractZipTree(zipPath: string, extractDir: string): string {
+  mkdirSync(extractDir, { recursive: true })
+  logUpdate(`[extract] extracting zip via unzip into ${extractDir}`)
+  // Info-ZIP unzip is present on every Debian-based UOS image; -o overwrites a leftover
+  // staging tree, -q keeps the log readable.
+  const result = spawnSync('unzip', ['-q', '-o', zipPath, '-d', extractDir])
+  if (result.status !== 0) {
+    logUpdate(`[extract] FAILED: unzip exit ${result.status}: ${String(result.stderr || result.stdout).slice(0, 500)}`)
+    throw new Error(
+      `unzip extraction failed (status ${result.status}): ${String(result.stderr || result.stdout)}`,
+    )
+  }
+  const exeFlat = posix.join(extractDir, 'fengyu-desktop')
+  if (existsSync(exeFlat)) {
+    logUpdate(`[extract] staged new tree (flat layout) at ${extractDir}`)
+    return extractDir
+  }
+  const nested = findNestedExe(extractDir)
+  if (nested) {
+    logUpdate(`[extract] staged new tree (nested layout) at ${dirname(nested)}`)
+    return dirname(nested)
+  }
+  logUpdate(`[extract] FAILED: no fengyu-desktop in the extracted archive`)
+  throw new Error('Extracted archive does not contain fengyu-desktop')
+}
+
+/**
+ * Stage a portable update from a LOCAL, already-downloaded and already-verified zip (the fleet
+ * channel hands one over after its own sha256/signature checks — see fleet-protocol.md §5.5 and
+ * browser/shell-ops.ts). Extracts it into `<staging>/extracted` and returns the tree directory
+ * that holds `fengyu-desktop`, feeding the SAME replace pipeline the manual flow uses
+ * (armLinuxPortableUpdate → releaseLinuxPortableUpdate → quitForReplaceScript).
+ *
+ * When the zip already lives inside an `update-staging-*` directory that dir is reused as the
+ * staging root; otherwise a fresh one is created. The zip itself is deliberately NOT deleted
+ * here: the fleet archive belongs to the backend's `fleet/downloads/` directory and its cleanup
+ * policy, not to the replace script — only the staging tree is swept after the swap.
+ */
+export function extractLocalLinuxPortableZip(zipPath: string): string {
+  const stagingRoot = findStagingRoot(zipPath, posix)
+    ?? mkdtempSync(posix.join(runtimeRoot(), 'update-staging-'))
+  logUpdate(`[extract] staging dir ${stagingRoot} (local archive ${zipPath})`)
+  return extractZipTree(zipPath, posix.join(stagingRoot, 'extracted'))
 }
 
 /**

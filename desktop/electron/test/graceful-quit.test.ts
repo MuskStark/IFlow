@@ -11,9 +11,22 @@ import type { BackendChild } from '../src/backend/supervisor'
  * through. Follows the fake-ChildProcess style of spawn.test.ts.
  */
 
-const { quit } = vi.hoisted(() => ({ quit: vi.fn() }))
+const { quit, exit, windows, getAllWindows } = vi.hoisted(() => ({
+  quit: vi.fn(),
+  exit: vi.fn(),
+  windows: {
+    isDestroyed: () => false,
+    destroy: vi.fn(),
+  },
+  getAllWindows: vi.fn(() => [] as { isDestroyed: () => boolean; destroy: ReturnType<typeof vi.fn> }[]),
+}))
 
-vi.mock('electron', () => ({ app: { quit: quit } }))
+vi.mock('electron', () => ({
+  app: { quit: quit, exit: exit },
+  BrowserWindow: { getAllWindows },
+}))
+// destroyWindowsAndQuitForRestart / quitForReplaceScript log to update.log.
+vi.mock('../src/updater/update-log', () => ({ logUpdate: vi.fn(), updateLogPath: vi.fn() }))
 
 import { createGracefulQuitHandler, markUpdateInstallRestart } from '../src/desktop/graceful-quit'
 
@@ -52,6 +65,10 @@ const event = () => ({ preventDefault: vi.fn() })
 
 beforeEach(() => {
   quit.mockClear()
+  exit.mockClear()
+  windows.destroy.mockClear()
+  getAllWindows.mockClear()
+  getAllWindows.mockImplementation(() => [windows])
 })
 
 describe('createGracefulQuitHandler — graceful path', () => {
@@ -150,5 +167,84 @@ describe('createGracefulQuitHandler — skip-the-wait paths', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(child.forceKill).toHaveBeenCalledOnce()
     expect(quit).not.toHaveBeenCalled()
+  })
+})
+
+describe('destroyWindowsAndQuitForRestart / quitForReplaceScript — shell handover', () => {
+  it('destroys every live window, quits, and hard-exits after 10s if the quit never completes', async () => {
+    vi.useFakeTimers()
+    try {
+      const { destroyWindowsAndQuitForRestart } = await import('../src/desktop/graceful-quit')
+      destroyWindowsAndQuitForRestart()
+
+      expect(getAllWindows).toHaveBeenCalledOnce()
+      expect(windows.destroy).toHaveBeenCalledOnce()
+      expect(quit).toHaveBeenCalledOnce()
+      expect(exit).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(10_000)
+      expect(exit).toHaveBeenCalledWith(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips already-destroyed windows', async () => {
+    getAllWindows.mockImplementation(() => [
+      { isDestroyed: () => true, destroy: vi.fn() },
+      windows,
+    ])
+    const { destroyWindowsAndQuitForRestart } = await import('../src/desktop/graceful-quit')
+    destroyWindowsAndQuitForRestart()
+    expect(windows.destroy).toHaveBeenCalledOnce() // only the live window was destroyed
+    expect(quit).toHaveBeenCalledOnce()
+  })
+
+  it('quitForReplaceScript marks the update-install-restart flag (backend force-kill, no grace wait)', async () => {
+    vi.resetModules()
+    const fresh = await import('../src/desktop/graceful-quit')
+    const { child } = fakeChild()
+    const onTeardown = vi.fn()
+    const onFirstQuit = fresh.createGracefulQuitHandler({
+      getChild: () => child,
+      onTeardown,
+      graceMs: 60_000,
+      quit,
+    })
+
+    fresh.quitForReplaceScript()
+    expect(windows.destroy).toHaveBeenCalledOnce()
+    expect(quit).toHaveBeenCalledOnce()
+
+    // The quit issued by the handover must skip the graceful backend wait: before-quit
+    // force-kills immediately instead of preventDefault-and-wait.
+    const e = event()
+    onFirstQuit(e)
+    expect(e.preventDefault).not.toHaveBeenCalled()
+    expect(child.forceKill).toHaveBeenCalledOnce()
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it('destroyWindowsAndQuitForRestart does NOT mark the flag (a plain restart keeps the graceful backend wait)', async () => {
+    vi.resetModules()
+    const fresh = await import('../src/desktop/graceful-quit')
+    const { child } = fakeChild()
+    const onTeardown = vi.fn()
+    const onFirstQuit = fresh.createGracefulQuitHandler({
+      getChild: () => child,
+      onTeardown,
+      graceMs: 60_000,
+      quit,
+    })
+
+    fresh.destroyWindowsAndQuitForRestart()
+    expect(windows.destroy).toHaveBeenCalledOnce()
+    expect(quit).toHaveBeenCalledOnce()
+
+    // Without the mark, the same quit takes the GRACEFUL path: preventDefault + SIGTERM first.
+    const e = event()
+    onFirstQuit(e)
+    expect(e.preventDefault).toHaveBeenCalledOnce()
+    expect(child.kill).toHaveBeenCalledOnce() // graceful SIGTERM, not force-kill
+    expect(child.forceKill).not.toHaveBeenCalled()
   })
 })

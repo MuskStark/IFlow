@@ -123,6 +123,24 @@ go vet ./...
 - 生产务必 HTTPS（直接 TLS 或代理终止）；服务器在纯 HTTP 下启动会打印 WARN。
 - 密钥只经 flag/环境变量注入，不落盘、不打日志；泄露即轮换（见上"密钥配对"）。
 
+### Windows 运维脚本（windows/）
+
+`windows/` 下是控制中心 Windows 发布包随附的四个运维脚本（GBK/CP936 编码 + CRLF 行尾，
+提示信息为中文；发布时按字节复制进 `release/control-center-windows/`）：
+`start-server.bat`（启动，经计划任务以 SYSTEM 账户运行）、`stop-server.bat`（先正常关闭
+后强停，healthz 确认下线）、`restart-server.bat`（自提权一次后以 `--no-elevate` 内部参数
+调用前两个脚本）、`uninstall-autostart.bat`（停服并删计划任务/防火墙规则/`server-task.cmd`，
+数据文件一律保留）。脚本只依赖固定标识：计划任务名 `iFlowLicenseServer`、exe 名
+`iflow-control-center-windows-amd64.exe`、防火墙规则名 `iFlow License 8443`；不依赖不入库的
+`setup-autostart.bat`。
+
+停止为何走"结束计划任务 + taskkill"：serve 用 `signal.NotifyContext(os.Interrupt, SIGTERM)`
+等待信号，但 Windows 上 `os.Interrupt` 只能以控制台 Ctrl 事件送达，SYSTEM 账户的
+session-0 后台进程没有可从运维会话触达的控制台，服务端也没有 `--stop`/pid-file/管理端停机
+接口，因此脚本只能硬停。这对数据是安全的：`fleet.json` 每次变更即 tmp + fsync + rename
+原子落盘（`fleet.go` `saveLocked`），`grants.jsonl` / `bans.jsonl` / `audit.jsonl` 为追加写，
+读取时跳过损坏行（`ledger.go` `readLedger`）——硬停最多丢一条正在追加的记录，不会损坏状态。
+
 ---
 
 # Fleet cloud control center (iFlow, fleet-protocol.md)

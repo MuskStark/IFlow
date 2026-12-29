@@ -152,7 +152,11 @@ final class FleetCommandExecutor {
                 default -> Outcome.failure("unsupported");
             };
         } catch (RuntimeException failure) {
-            log.warn("Fleet command {} failed ({})", type, failure.getClass().getSimpleName());
+            // The message is a static code-level reason (validation/trust text), never
+            // command parameter data — including it turns an opaque class name into an
+            // actionable ops log without leaking signature or package bytes.
+            log.warn("Fleet command {} failed ({}: {})", type,
+                    failure.getClass().getSimpleName(), failure.getMessage());
             return Outcome.failure("failed");
         }
     }
@@ -242,6 +246,7 @@ final class FleetCommandExecutor {
             return Outcome.failure("download-failed");
         }
         boolean accepted = false;
+        boolean shellMayOwnArchive = false;
         Path handoff = null;
         try {
             if (!declaredOrActual.equalsIgnoreCase(sha256)) {
@@ -266,6 +271,10 @@ final class FleetCommandExecutor {
             String error = shell.applyUpdate(handoff.toAbsolutePath(), sha256, version);
             if (error != null) {
                 log.info("Fleet update.apply refused by the shell ({})", error);
+                // shell-busy covers a bridge timeout AFTER the request was sent: the shell
+                // may be mid-apply and could go on to update itself. Deleting the archive
+                // under it could break the armed job — leave the file, report non-committal.
+                shellMayOwnArchive = "shell-busy".equals(error);
                 return Outcome.failure(error);
             }
             // Persist BEFORE acking: a crash right after the ack must not re-apply.
@@ -276,8 +285,8 @@ final class FleetCommandExecutor {
         } catch (IOException e) {
             return Outcome.failure("download-failed");
         } finally {
-            if (!accepted) {
-                // The shell owns the file only after acceptance; every refusal path
+            if (!accepted && !shellMayOwnArchive) {
+                // The shell owns the file only after acceptance; every other refusal path
                 // must not leave verified-or-not archive bytes behind.
                 deleteQuietly(target);
                 if (handoff != null) {
@@ -504,7 +513,27 @@ final class FleetCommandExecutor {
                 return Outcome.failure("invalid-params");
             }
         }
-        return kioskEnvelope(brokerMethod, params);
+        return kioskEnvelope(brokerMethod,
+                "kiosk_open".equals(brokerMethod) ? shellRequiredOpenParams(params) : params);
+    }
+
+    /**
+     * The shell's {@code kiosk_open} validation REQUIRES {@code autoRelaunch} (boolean) AND
+     * a full {@code limits} object — the plugin's own open always sends both; a fleet start
+     * without them would be refused by the shell before any window exists. Caller-supplied
+     * values win; the defaults mirror {@code KioskSettings.defaults()} of the webkiosk
+     * plugin. Package-private for tests.
+     */
+    static Map<String, Object> shellRequiredOpenParams(Map<String, Object> params) {
+        Map<String, Object> forwarded = new LinkedHashMap<>(params);
+        forwarded.putIfAbsent("autoRelaunch", Boolean.TRUE);
+        forwarded.putIfAbsent("limits", Map.of(
+                "heapLimitMb", 1536,
+                "nodeLimit", 600_000,
+                "maxSessionMinutes", 360,
+                "checkIntervalSeconds", 15,
+                "minReloadIntervalSeconds", 60));
+        return forwarded;
     }
 
     private Outcome kioskSetZoom(Map<String, Object> params) {

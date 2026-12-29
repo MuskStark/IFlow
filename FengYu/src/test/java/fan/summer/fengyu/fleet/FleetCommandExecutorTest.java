@@ -262,6 +262,32 @@ class FleetCommandExecutorTest {
     }
 
     @Test
+    void kioskOpenForwardsTheShellRequiredAutoRelaunchAndLimits() {
+        // Observed live: the real shell's kiosk_open validation REQUIRES autoRelaunch and
+        // the full limits object; a fleet kiosk.open carrying only the §2.3 url param was
+        // refused before any window existed.
+        Map<String, Object> forwarded = FleetCommandExecutor.shellRequiredOpenParams(
+                Map.of("url", "https://kiosk.example/board"));
+        assertEquals(Boolean.TRUE, forwarded.get("autoRelaunch"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> limits = (Map<String, Object>) forwarded.get("limits");
+        assertEquals(1536, ((Number) limits.get("heapLimitMb")).intValue());
+        assertEquals(600_000, ((Number) limits.get("nodeLimit")).intValue());
+        assertEquals(360, ((Number) limits.get("maxSessionMinutes")).intValue());
+        assertEquals(15, ((Number) limits.get("checkIntervalSeconds")).intValue());
+        assertEquals(60, ((Number) limits.get("minReloadIntervalSeconds")).intValue());
+        // Caller-supplied values win over the defaults.
+        Map<String, Object> custom = FleetCommandExecutor.shellRequiredOpenParams(Map.of(
+                "url", "https://kiosk.example/board",
+                "autoRelaunch", Boolean.FALSE,
+                "limits", Map.of("heapLimitMb", 2048, "nodeLimit", 100_000,
+                        "maxSessionMinutes", 0, "checkIntervalSeconds", 30,
+                        "minReloadIntervalSeconds", 60)));
+        assertEquals(Boolean.FALSE, custom.get("autoRelaunch"));
+        assertEquals(2048, ((Number) ((Map<?, ?>) custom.get("limits")).get("heapLimitMb")).intValue());
+    }
+
+    @Test
     void kioskZoomMustBeWithinPointTwoFiveAndFive() {
         ExecutorFixture fixture = fixture(null, null, null);
         assertEquals("invalid-params", fixture.executor().execute("kiosk.setZoom", Map.of("factor", 0.1)).error());

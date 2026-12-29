@@ -287,12 +287,19 @@ final class FleetStatusCollector {
 
     // ── terminal block (§2.2 {@code terminal}) ──────────────────────────────────
 
-    /** The {@code terminal} identity block: static attributes, computed once per call. */
+    /**
+     * The {@code terminal} identity block: static attributes, computed once per call.
+     * {@code name} is {@code null} unless the OPERATOR configured {@code fengyu.fleet.name} —
+     * the console owns naming, and a literal empty string would overwrite its assignment on
+     * every check-in. Same for {@code tags}: the terminal has no tag concept, so it sends
+     * {@code null} (server keeps the console-assigned value).
+     */
     Map<String, Object> terminal(FleetConfig config) {
         Map<String, Object> terminal = new LinkedHashMap<>();
-        terminal.put("name", config.name());
+        String name = config.name();
+        terminal.put("name", name == null || name.isBlank() ? null : name);
         terminal.put("group", null);
-        terminal.put("tags", List.of());
+        terminal.put("tags", null);
         terminal.put("os", (System.getProperty("os.name", "")
                 + " " + System.getProperty("os.version", "")).trim());
         terminal.put("arch", normalizeArch(System.getProperty("os.arch", "")));

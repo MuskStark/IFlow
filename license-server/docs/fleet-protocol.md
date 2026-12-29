@@ -33,7 +33,7 @@ Request body:
 {
   "protocol": 1,
   "deviceId": "…", "machineCode": "…",
-  "terminal": { "name": null, "group": null, "tags": [], "os": "UOS 22", "arch": "x86_64",
+  "terminal": { "name": null, "group": null, "tags": null, "os": "UOS 22", "arch": "x86_64",
                 "installType": "user-dir", "appVersion": "4.0.8" },
   "status": {
     "app": { "state": "running", "backendHealth": "ok", "backendHealthMs": 168, "uptimeSeconds": 93120,
@@ -49,7 +49,8 @@ Request body:
 }
 ```
 
-`app.state` ∈ `running | stopped | degraded | upgrading`. `plugins[].state` ∈ `ok | error | disabled`.
+`app.state` ∈ `running | stopped | degraded | upgrading`.
+`terminal.name` is non-null only when the operator configured `fengyu.fleet.name` on the terminal; `terminal.tags` is always `null` — the console owns naming/tags, and a non-null value overwrites the console's `PATCH` assignment on every check-in. `plugins[].state` ∈ `ok | error | disabled`.
 `kiosk` (only when activated): `{ "state": "running", "url": "…", "title": "…", "loggedIn": "yes", "heapUsedMb": 1900, "heapLimitMb": 2560, "nodes": 4861, "nodeLimit": 600000, "reloadCount": 2, "lastReloadReason": "session", "zoomFactor": 1.1, "uptimeSeconds": 94540, "lastError": null }`.
 
 Response body:
@@ -92,13 +93,13 @@ Every command is `{ id, type, params, issuedBy, ts }`; the terminal answers with
 | `kiosk.retryEnter` | `{}` | re-run the plugin's auto-enter steps |
 | `update.apply` | `{ "target": "app" , "version": "4.0.9" }` | start an app update that the shell supports (portable/user-dir installs); ack `error:"manual-required"` on system installs |
 
-`kiosk.*` commands are only queued for kiosk-activated terminals and are routed by the terminal agent to the existing plugin kiosk broker (`PluginKioskService`).
+`kiosk.open` is the remote (re-)start entry point and may be queued whenever the terminal's last check-in reports the `fan.summer.webkiosk` module enabled — a stopped kiosk can never report a live block, so gating open on activation would make remote start impossible. The other `kiosk.*` commands are only queued for kiosk-activated terminals. All of them are routed by the terminal agent to the existing plugin kiosk broker (`PluginKioskService`).
 
 ### 2.4 Defaults and locks
 `defaults` is a two-level map (`platform.*`, `plugins.<pluginId>.*`). The terminal applies a default only if the local value was never changed by the user (local overrides win), unless the key is listed in `locks` (then the cloud value always wins and the local UI shows it as locked). The terminal reports the per-key state in the next check-in under `status.settings` (optional block: `{ "<dotted.key>": "default" | "local" | "locked" }`) and the effective values under `status.settingsValues`. Platform keys today: `logLevel`, `checkIntervalSeconds` (may be raised, not lowered, by the terminal policy), `autoStart`. Plugin keys: whatever the plugin's settings file holds (the agent does not need to understand them; it merges JSON and signals the plugin).
 
 ### 2.5 `POST /v1/logs` — log upload (session only)
-Request: `{ "protocol": 1, "deviceId": "…", "sessionId": "s_…", "clientSeq": 42, "chunks": [ { "source": "app" , "lines": [ { "ts": 1734000000000, "level": "INFO", "logger": "…", "msg": "…" } ] } ] }`. `source` ∈ `app` | `plugin:<pluginId>`. Redaction happens on the terminal before upload (credentials, tokens, passwords). Max 500 lines per request, max 1 MiB body. Response: same shape as check-in (may carry commands).
+Request: `{ "protocol": 1, "deviceId": "…", "sessionId": "s_…", "clientSeq": 42, "chunks": [ { "source": "app" , "lines": [ { "ts": 1734000000000, "level": "INFO", "logger": "…", "msg": "…" } ] } ] }`. `source` ∈ `app` | `plugin:<pluginId>`. Redaction happens on the terminal before upload: every sensitive environment value, plus credential-shaped text (`password=…`, `token: …`, `Bearer <jwt>`). Max 500 lines per request, max 1 MiB body. Response: same shape as check-in (may carry commands).
 
 ### 2.6 `GET /v1/packages/{packageId}`
 Terminal-authenticated download of a staged package (plugin `.fyp` or app package). Headers as in §2.1 with an empty body (sha256 of empty string). Response: raw bytes, `Content-Type: application/octet-stream`, `X-Package-Sha256`.
@@ -150,7 +151,7 @@ Audit: every mutating admin call appends `{ ts, actor, action, object, params (s
 
 ### 5.4 Commands
 - `plugin.install` params: `{ "packageId", "sha256", "signature", "keyId", "pluginId", "version" }` (all required). Ack on success: `{ "ok": true, "result": { "installedVersion": "…" } }`.
-- `update.apply` params (app update): `{ "packageId", "sha256", "signature", "keyId", "version", "platform", "arch" }` (all required). Terminal flow: eligibility check (install type must be a user-dir/portable install; `installType: "system"` → ack `error:"manual-required"`; platform/arch mismatch → `error:"not-eligible"`) → stream-download from `/v1/packages/{packageId}` to `<runtimeRoot>/fleet/downloads/<packageId>.part` (rename to `.pkg` on completion), verify sha256, verify signature + `app` namespace → hand the verified local file to the shell (§5.5) → ack. Ack values: `{ "ok": true, "result": { "state": "applying", "targetVersion": "…" } }` when the shell accepted the job (the app then restarts into the new version; the next check-in's `appVersion` proves the result); `error` ∈ `manual-required` | `not-eligible` | `not-newer` | `download-failed` | `signature-invalid` | `sha256-mismatch` | `unsupported-by-shell` | `shell-busy` (an update is already in progress).
+- `update.apply` params (app update): `{ "packageId", "sha256", "signature", "keyId", "version", "platform", "arch" }` (all required). Terminal flow: eligibility check (install type must be a user-dir/portable install; `installType: "system"` → ack `error:"manual-required"`; platform/arch mismatch → `error:"not-eligible"`) → stream-download from `/v1/packages/{packageId}` to `<runtimeRoot>/fleet/downloads/<packageId>.part` (rename to `.pkg` on completion), verify sha256, verify signature + `app` namespace → hand the verified local file to the shell (§5.5) → ack. Ack values: `{ "ok": true, "result": { "state": "applying", "targetVersion": "…" } }` when the shell accepted the job (the app then restarts into the new version; the next check-in's `appVersion` proves the result); `error` ∈ `manual-required` | `not-eligible` | `not-newer` | `download-failed` | `signature-invalid` | `sha256-mismatch` | `unsupported-by-shell` | `shell-busy` (an update is already in progress, OR the bridge request was sent and timed out — the job state is then unknown: the terminal keeps the archive and must never re-apply it).
 - `app.restart`: the terminal asks the shell to restart (§5.5). Ack `{ "ok": true, "result": { "state": "restarting" } }` or `error:"unsupported-by-shell"`.
 
 ### 5.5 Backend → shell channel (loopback)

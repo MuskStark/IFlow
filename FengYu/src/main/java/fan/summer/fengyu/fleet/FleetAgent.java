@@ -3,6 +3,7 @@ package fan.summer.fengyu.fleet;
 import fan.summer.fengyu.ai.service.AiConfigServiceHeadless;
 import fan.summer.fengyu.log.LoggingLevelService;
 import fan.summer.fengyu.plugin.kiosk.PluginKioskService;
+import fan.summer.fengyu.plugin.market.OfficialPluginSeeder;
 import fan.summer.fengyu.plugin.market.PluginLifecycleOrchestrator;
 import fan.summer.fengyu.plugin.market.PluginPackageService;
 import fan.summer.fengyu.plugin.market.PluginTrustStore;
@@ -16,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import java.lang.management.ManagementFactory;
@@ -57,6 +59,8 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
     private final LoggingLevelService logging;
     private final ObjectProvider<FleetShellBridge> shellProvider;
     private final PluginTrustStore trustStore;
+    private final Environment environment;
+    private final ObjectProvider<OfficialPluginSeeder> seederProvider;
     private final String operatorEndpoint;
     private final String operatorKeyHex;
 
@@ -74,7 +78,8 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
      * vault by {@code Bootstrap} on sealed builds): this class must never NAME a license
      * class, because on sealed builds those live only inside the encrypted vault blob and
      * a plain reference — even just a constructor parameter type — fails to link with
-     * {@code NoClassDefFoundError} during bean creation.
+     * {@code NoClassDefFoundError} during bean creation. The injected {@link Environment}
+     * supplies {@code local.server.port} for the status collector's loopback health probe.
      */
     @Autowired
     public FleetAgent(PluginPackageService packages,
@@ -84,7 +89,9 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       LoggingLevelService logging,
                       ObjectProvider<FleetShellBridge> shellProvider,
                       PluginTrustStore trustStore,
+                      Environment environment,
                       ObjectProvider<FleetBakedIdentityProvider> bakedIdentityProvider,
+                      ObjectProvider<OfficialPluginSeeder> seederProvider,
                       @Value("${fengyu.fleet.endpoint:}") String endpoint,
                       @Value("${fengyu.fleet.key:}") String key,
                       @Value("${fengyu.fleet.tls-pin-sha256:}") String tlsPin,
@@ -92,16 +99,17 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       @Value("${fengyu.fleet.session-poll-seconds:10}") int sessionPollSeconds,
                       @Value("${fengyu.fleet.name:}") String name) {
         this(packages, processes, lifecycle, kiosk, logging, shellProvider, trustStore,
-                endpoint, key, tlsPin, checkIntervalSeconds, sessionPollSeconds, name,
-                effectiveIdentity(bakedIdentityProvider, RuntimePaths.root()), Clock.systemUTC(),
-                RuntimePaths.root());
+                environment, seederProvider, endpoint, key, tlsPin, checkIntervalSeconds,
+                sessionPollSeconds, name, effectiveIdentity(bakedIdentityProvider, RuntimePaths.root()),
+                Clock.systemUTC(), RuntimePaths.root());
     }
 
     /**
      * Full injection constructor (tests and unusual deployments). {@code baked} carries
      * the effective identity — baked values with local fallbacks already applied by the
      * production path; {@code null} means no identity at all (agent inert unless operator
-     * env supplies endpoint + key).
+     * env supplies endpoint + key). {@code environment} may be {@code null} — the status
+     * collector then reports backend health as {@code unknown} (no port to probe).
      */
     public FleetAgent(PluginPackageService packages,
                       PluginProcessManager processes,
@@ -110,6 +118,8 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       LoggingLevelService logging,
                       ObjectProvider<FleetShellBridge> shellProvider,
                       PluginTrustStore trustStore,
+                      Environment environment,
+                      ObjectProvider<OfficialPluginSeeder> seederProvider,
                       String operatorEndpoint, String operatorKeyHex, String tlsPin,
                       int checkIntervalSeconds, int sessionPollSeconds, String name,
                       FleetBakedIdentity baked,
@@ -121,6 +131,8 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         this.logging = logging;
         this.shellProvider = shellProvider;
         this.trustStore = trustStore;
+        this.environment = environment;
+        this.seederProvider = seederProvider;
         this.operatorEndpoint = operatorEndpoint;
         this.operatorKeyHex = operatorKeyHex;
         this.runtimeRoot = runtimeRoot.toAbsolutePath().normalize();
@@ -146,10 +158,16 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                     + "plain HTTP without a certificate pin");
         }
         this.state = new FleetStateStore(runtimeRoot);
+        sweepStaleDownloads();
         this.redactor = FleetRedactor.fromEnvironment(System.getenv());
         this.errors = new FleetErrorRecorder(redactor);
         this.defaults = new FleetDefaults(platformSettings(), platformPluginDataRoot());
-        this.client = new FleetClient(config, clock.instant()::toEpochMilli);
+        // A lambda, NOT `clock.instant()::toEpochMilli`: a method reference on a VALUE
+        // evaluates its receiver once — at construction — and the client would then stamp
+        // EVERY request with the JVM-start timestamp. The server rejects any request whose
+        // ts is more than 300 s from server time, so the terminal would go permanently
+        // deaf five minutes after boot (check-ins 401, no commands, no log upload).
+        this.client = new FleetClient(config, () -> clock.instant().toEpochMilli());
         this.scheduler = new FleetScheduler(this::tick,
                 this::currentIntervalSeconds, this::currentSessionPollSeconds);
     }
@@ -238,10 +256,40 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         }
     }
 
+    /**
+     * Deletes leftover files under {@code <runtimeRoot>/fleet/downloads/} at startup. An
+     * armed-but-quit shell owns its archive only until it relaunches; every other leftover
+     * (a refused apply the shell never consumed, a crashed download) is dead weight —
+     * §5.4 archives are ~hundreds of MB and nothing else cleans this directory.
+     */
+    private void sweepStaleDownloads() {
+        Path downloads = runtimeRoot.resolve("fleet").resolve("downloads");
+        try (var files = java.nio.file.Files.list(downloads)) {
+            files.forEach(file -> {
+                try {
+                    java.nio.file.Files.deleteIfExists(file);
+                    log.info("Fleet downloads cleanup: removed stale {}", file.getFileName());
+                } catch (java.io.IOException e) {
+                    log.info("Fleet downloads cleanup: could not remove {} ({})",
+                            file.getFileName(), e.getClass().getSimpleName());
+                }
+            });
+        } catch (java.io.IOException ignored) {
+            // No downloads directory (nothing was ever downloaded) — nothing to sweep.
+        }
+    }
+
     // ── the contact tick ────────────────────────────────────────────────────────
 
+    /** Set after the first tick has waited for the official-plugin seeder (once ever). */
+    private volatile boolean seedingWaitDone;
+
     void tick() {
+        if (state == null) {
+            return; // inert agent: no state store, no contacts
+        }
         try {
+            awaitInitialSeeding();
             FleetStateStore.UpdateInProgress update = state.updateInProgress();
             if (update != null) {
                 // §5.4: the shell armed an app update — pause ALL fleet traffic until the
@@ -261,6 +309,39 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         } finally {
             state.trimAcks(200);
         }
+    }
+
+    /**
+     * The FIRST check-in must not race the official-plugin seeder: on a fresh install the
+     * seeder installs bundled plugins on a background thread, and a check-in that fires
+     * before it finishes would report an empty plugins[] that sticks on the console until
+     * the next scheduled contact. Waits (bounded — the fleet thread may block, the app
+     * must not) for {@link OfficialPluginSeeder#seedingDone()} once per process.
+     */
+    private void awaitInitialSeeding() {
+        awaitInitialSeeding(java.util.concurrent.TimeUnit.SECONDS.toNanos(30));
+    }
+
+    void awaitInitialSeeding(long budgetNanos) {
+        if (seedingWaitDone) {
+            return;
+        }
+        seedingWaitDone = true;
+        OfficialPluginSeeder seeder = seederProvider == null ? null : seederProvider.getIfAvailable();
+        if (seeder == null || seeder.seedingDone()) {
+            return;
+        }
+        long deadline = System.nanoTime() + budgetNanos;
+        while (!seeder.seedingDone() && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        log.info("Fleet first check-in waited for the official-plugin seeder (done={})",
+                seeder.seedingDone());
     }
 
     /** One check-in round trip: build, send, apply the response document. */
@@ -321,13 +402,23 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         long defaultsRevision = response.path("defaultsRevision").asLong(-1);
         long policyRevision = response.path("policyRevision").asLong(-1);
         com.fasterxml.jackson.databind.JsonNode defaultsNode = response.get("defaults");
-        if (defaultsRevision >= 0 && defaultsNode != null && defaultsNode.isObject()
-                && defaultsRevision != state.defaultsRevision()) {
+        if (defaultsRevision >= 0 && defaultsNode != null && defaultsNode.isObject()) {
             Map<String, Object> defaultsMap = toMap(defaultsNode);
             List<String> locks = toStringList(defaultsNode.get("locks"));
-            Map<String, String> states = defaults.apply(defaultsMap, locks, defaultsRevision);
-            state.applyServerDocument(defaultsRevision, policyRevision, defaultsMap, locks);
-            state.recordSettings(states, defaults.valuesSnapshot());
+            // The revision alone is not proof of sameness: after a server state reset the
+            // counter restarts at 1 while a long-lived terminal still carries a HIGHER
+            // revision, and every new cloud default would be silently ignored until the
+            // counter crawled back (E2E-verified). Apply when the revision differs OR the
+            // document content differs from what was last applied.
+            String documentHash = FleetStateStore.documentHash(defaultsMap, locks);
+            if (defaultsRevision != state.defaultsRevision()
+                    || !documentHash.equals(state.defaultsDocumentHash())) {
+                Map<String, String> states = defaults.apply(defaultsMap, locks, defaultsRevision);
+                state.applyServerDocument(defaultsRevision, policyRevision, defaultsMap, locks);
+                state.recordSettings(states, defaults.valuesSnapshot());
+            } else if (policyRevision >= 0 && policyRevision != state.policyRevision()) {
+                state.applyServerDocument(-1, policyRevision, null, null);
+            }
         } else if (policyRevision >= 0 && policyRevision != state.policyRevision()) {
             state.applyServerDocument(-1, policyRevision, null, null);
         }
@@ -437,6 +528,11 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         payload.put("chunks", List.of(chunkMap));
         try {
             List<FleetStateStore.AckEntry> sent = state.pendingAcks();
+            // Acks ride the log post exactly like a check-in (§2.5: the response is
+            // check-in shaped, and commands may arrive in it — the request carries the
+            // acks for whatever it executed earlier). Snapshot BEFORE building: command
+            // acks created by THIS response must ride the NEXT request.
+            payload.put("acks", acksPayload(sent));
             var response = client.post("/v1/logs", () -> toJson(payload));
             applyResponse(response);
             state.clearAcks(sent);
@@ -502,7 +598,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
     private FleetStatusCollector collector() {
         Instant startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime());
         return new FleetStatusCollector(packages, processes, kiosk,
-                null, errors, startedAt, clock.instant());
+                environment, errors, startedAt, clock.instant());
     }
 
     private FleetCommandExecutor executor() {
@@ -564,7 +660,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         return out;
     }
 
-    private static Object valueOf(com.fasterxml.jackson.databind.JsonNode node) {
+    static Object valueOf(com.fasterxml.jackson.databind.JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return null;
         }
@@ -572,7 +668,10 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
             return node.booleanValue();
         }
         if (node.isNumber()) {
-            if (node.canConvertToLong()) {
+            // isIntegralNumber, NOT canConvertToLong: the latter is a RANGE check — any
+            // in-range double (1.1) "can convert", so fractional command params arrived at
+            // the shell truncated (kiosk.setZoom factor 1.1 reached the bridge as 1).
+            if (node.isIntegralNumber()) {
                 return node.longValue();
             }
             return node.decimalValue();

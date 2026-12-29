@@ -11,11 +11,27 @@ import java.util.Map;
  * {@code fan.summer.fengyu.plugin.runtime} — that class is deliberately package-private to
  * the plugin runtime, so the fleet package keeps its own copy of the same narrow contract:
  * every value of an env key ending in {@code _PASSWORD}/{@code _SECRET}/{@code _TOKEN}
- * (plus the launch-token property) is replaced with {@code <redacted>} wherever it appears.
+ * (plus the launch-token property) is replaced with {@code <redacted>} wherever it appears,
+ * and credential-shaped text ({@code password=…}, {@code token: …}, {@code Bearer <jwt>})
+ * is masked even when the secret never appeared in the environment.
  */
 final class FleetRedactor {
 
     static final String REDACTED = "<redacted>";
+
+    /**
+     * Credential ASSIGNMENTS in free log text ({@code password=…}, {@code token: …}).
+     * The console promises password masking, and env-value matching alone only covers
+     * values that appear verbatim — a login line carrying a literal password leaked.
+     * Conservative on purpose: only key-anchored assignments are masked, never prose.
+     */
+    private static final java.util.regex.Pattern CREDENTIAL_ASSIGNMENT = java.util.regex.Pattern.compile(
+            "(?i)\\b(password|passwd|pwd|token|secret|api[-_]?key|authorization)\\b"
+                    + "(\\s*[=:]\\s*)(bearer\\s+)?(\"?)[^\\s\",;]+");
+
+    /** {@code Authorization: Bearer <jwt>} — the scheme word itself is not the secret. */
+    private static final java.util.regex.Pattern BEARER_TOKEN = java.util.regex.Pattern.compile(
+            "(?i)\\b(bearer)\\s+[^\\s\",;]+");
 
     private final List<String> sensitiveValues;
     private final Map<String, String> environment;
@@ -36,7 +52,10 @@ final class FleetRedactor {
         return new FleetRedactor(values, environment);
     }
 
-    /** Replaces every known secret occurrence; never returns raw secret text. */
+    /**
+     * Replaces every known secret occurrence AND credential-shaped assignments;
+     * never returns raw secret text.
+     */
     String redact(String text) {
         if (text == null) {
             return null;
@@ -45,7 +64,10 @@ final class FleetRedactor {
         for (String value : sensitiveValues) {
             redacted = redacted.replace(value, REDACTED);
         }
-        return redacted;
+        redacted = CREDENTIAL_ASSIGNMENT.matcher(redacted)
+                .replaceAll("$1$2$4" + java.util.regex.Matcher.quoteReplacement(REDACTED));
+        return BEARER_TOKEN.matcher(redacted)
+                .replaceAll("$1 " + java.util.regex.Matcher.quoteReplacement(REDACTED));
     }
 
     /** True when the value the key maps to is secret-bearing (used for JVM flag filtering). */

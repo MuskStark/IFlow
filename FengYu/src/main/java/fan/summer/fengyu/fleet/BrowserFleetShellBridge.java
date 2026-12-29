@@ -32,7 +32,9 @@ import java.util.Map;
  * a busy-latch refusal on {@code app_update_apply} ("shell busy: …") → {@code "shell-busy"}
  * (§5.4: "an update is already in progress" — the shell latch also covers a MANUAL update
  * the backend's own flag cannot see); any other refusal → {@code "failed"}. An unreachable
- * bridge → {@code "unsupported-by-shell"}. Only ids/versions/summary codes are logged —
+ * bridge → {@code "unsupported-by-shell"}; a bridge TIMEOUT after the request was sent →
+ * {@code "shell-busy"} (the job state is unknown — the shell may still complete it; the
+ * caller must not delete the archive). Only ids/versions/summary codes are logged —
  * never file contents or signature material.
  */
 @Component
@@ -41,9 +43,15 @@ public class BrowserFleetShellBridge implements FleetShellBridge {
 
     private static final Logger log = LoggerFactory.getLogger(BrowserFleetShellBridge.class);
 
-    /** Time ceiling for one bridge round trip; the ops answer as soon as the job is armed. */
+    /**
+     * Time ceiling for one bridge round trip; the ops answer as soon as the job is armed.
+     * The apply ceiling must cover the shell's SYNCHRONOUS verify+extract of a ~450 MB
+     * portable zip (tar extraction before the ack) plus any in-flight bridge op ahead of
+     * it in the serialized queue — 60 s timed out on exactly that, acking a failure while
+     * the shell went on to update itself.
+     */
     private static final int RESTART_TIMEOUT_SECONDS = 30;
-    private static final int APPLY_TIMEOUT_SECONDS = 60;
+    private static final int APPLY_TIMEOUT_SECONDS = 600;
 
     private final BrowserBridgeClient bridge;
 
@@ -74,6 +82,12 @@ public class BrowserFleetShellBridge implements FleetShellBridge {
                     Map.of("reason", "fleet"), RESTART_TIMEOUT_SECONDS);
             return outcome(envelope, "app_restart");
         } catch (BrowserBridgeUnavailableException unavailable) {
+            if (timedOut(unavailable)) {
+                // The request reached the bridge and the answer did not come back in time:
+                // the shell may be mid-restart. Non-committal, NOT unsupported-by-shell.
+                log.info("Fleet app_restart timed out waiting for the shell");
+                return "shell-busy";
+            }
             log.info("Fleet app_restart unavailable: the browser bridge did not answer");
             return "unsupported-by-shell";
         }
@@ -91,10 +105,28 @@ public class BrowserFleetShellBridge implements FleetShellBridge {
                     APPLY_TIMEOUT_SECONDS);
             return applyOutcome(envelope);
         } catch (BrowserBridgeUnavailableException unavailable) {
+            if (timedOut(unavailable)) {
+                // The request was SENT and the shell did not answer in time: it may still
+                // be verifying/extracting and could go on to update itself. shell-busy is
+                // the §5.4 non-committal answer; the caller must NOT delete the archive.
+                log.info("Fleet app_update_apply timed out waiting for the shell "
+                        + "(target version {}); the job state is unknown", version);
+                return "shell-busy";
+            }
             log.info("Fleet app_update_apply unavailable: the browser bridge did not answer "
                     + "(target version {})", version);
             return "unsupported-by-shell";
         }
+    }
+
+    /** True when the transport failure was a REQUEST/RESPONSE timeout (not connect refusal). */
+    private static boolean timedOut(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof java.net.http.HttpTimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

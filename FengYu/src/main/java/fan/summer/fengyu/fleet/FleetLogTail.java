@@ -144,16 +144,24 @@ final class FleetLogTail {
     }
 
     static LogLine parseLine(String raw) {
+        return parseLine(raw, java.time.ZoneId.systemDefault());
+    }
+
+    /**
+     * Parses one line rendered in {@code zone}. The appender pattern carries no zone
+     * designator and logback writes LOCAL wall time ({@code %d{yyyy-MM-dd HH:mm:ss.SSS}}),
+     * so the JVM default zone is what produced the text; parsing it as UTC shifted every
+     * uploaded timestamp by the host's UTC offset (a full 8 h on CST deployments).
+     */
+    static LogLine parseLine(String raw, java.time.ZoneId zone) {
         Matcher matcher = LINE.matcher(raw);
         if (!matcher.matches()) {
             return new LogLine(0, "INFO", "", raw);
         }
         long ts;
         try {
-            // The appender pattern carries no zone; logback logs in local wall time.
-            // UTC keeps the wire timestamps monotonic per host without DST jumps.
             ts = java.time.LocalDateTime.parse(matcher.group(1), TIMESTAMP)
-                    .toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
+                    .atZone(zone).toInstant().toEpochMilli();
         } catch (java.time.DateTimeException e) {
             ts = 0;
         }

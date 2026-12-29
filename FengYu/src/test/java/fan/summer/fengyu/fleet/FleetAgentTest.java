@@ -3,6 +3,7 @@ package fan.summer.fengyu.fleet;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import fan.summer.fengyu.plugin.kiosk.PluginKioskService;
+import fan.summer.fengyu.plugin.market.OfficialPluginSeeder;
 import fan.summer.fengyu.plugin.market.PluginPackageService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,7 +72,7 @@ class FleetAgentTest {
         settings = new HashMap<>();
         packages = new PluginPackageService(temp.resolve("plugins").toString());
         agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), null,
-                null, null, "http://127.0.0.1:" + port, KEY_HEX, "", 3600, 10, null,
+                null, null, null, null, "http://127.0.0.1:" + port, KEY_HEX, "", 3600, 10, null,
                 // Direct construction no longer derives identity from the license
                 // fallbacks (those need the bridge); supply a hermetic one instead.
                 new FleetBakedIdentity("", new byte[0], "test-device", "test-machine-code"),
@@ -139,7 +141,7 @@ class FleetAgentTest {
 
     @Test
     void withoutEndpointOrKeyTheAgentIsFullyInert() {
-        FleetAgent inert = new FleetAgent(null, null, null, null, null, null, null,
+        FleetAgent inert = new FleetAgent(null, null, null, null, null, null, null, null, null,
                 "", "", "", 3600, 10, null, null, java.time.Clock.systemUTC(), temp);
         assertFalse(inert.isActive());
         assertFalse(inert.checkNow());
@@ -151,7 +153,7 @@ class FleetAgentTest {
     void licenseBakedValuesActivateTheAgent() {
         FleetBakedIdentity baked = new FleetBakedIdentity(
                 "https://fleet.baked.example", new byte[] {1}, "baked-device", "baked-mc");
-        FleetAgent active = new FleetAgent(null, null, null, null, null, null, null,
+        FleetAgent active = new FleetAgent(null, null, null, null, null, null, null, null, null,
                 "", "", "", 3600, 10, null, baked, java.time.Clock.systemUTC(), temp);
         assertTrue(active.isActive());
         assertEquals("https://fleet.baked.example", FleetConfig.of(
@@ -197,7 +199,9 @@ class FleetAgentTest {
                 "dbSizeMb", "errors24h"}) {
             assertTrue(app.has(field), "status.app is missing " + field);
         }
-        // No local port in this bare unit-test JVM: health is "unknown", state "degraded".
+        // No Environment on this agent (null constructor seam): there is no port to
+        // probe, so health is "unknown" and the app state degrades — see the probe
+        // tests below for the Environment-carrying paths.
         assertEquals("unknown", app.path("backendHealth").asText());
         assertEquals("degraded", app.path("state").asText());
         // Failing collector isolation: the plugin process manager is absent in this test,
@@ -210,6 +214,59 @@ class FleetAgentTest {
         var applied = payload.path("applied");
         assertTrue(applied.has("defaultsRevision"));
         assertTrue(applied.has("policyRevision"));
+    }
+
+    // ── backend health probe (the collector's Environment seam) ─────────────────
+
+    @Test
+    void healthyLocalPortIsProbedAndReportedAsOkRunning() throws Exception {
+        HttpServer health = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        health.createContext("/api/health", exchange -> respond(exchange, "{\"status\":\"UP\"}"));
+        health.start();
+        try {
+            FleetAgent prober = agentWithLocalPort(health.getAddress().getPort());
+            prober.checkIn();
+            var app = FleetJson.mapper().readTree(requests.poll().body())
+                    .path("status").path("app");
+            assertEquals("running", app.path("state").asText());
+            assertEquals("ok", app.path("backendHealth").asText());
+            assertTrue(app.path("backendHealthMs").isNumber(),
+                    "a successful probe must carry its round-trip latency");
+            assertTrue(app.path("backendHealthMs").asLong() >= 0);
+            assertTrue(app.path("uptimeSeconds").isNumber());
+        } finally {
+            health.stop(0);
+        }
+    }
+
+    @Test
+    void refusedHealthProbeIsReportedAsErrorAndDegraded() throws Exception {
+        // A bound-then-closed port: nothing listens there, the probe must fail closed.
+        java.net.ServerSocket socket = new java.net.ServerSocket(0, 1,
+                java.net.InetAddress.getByName("127.0.0.1"));
+        int deadPort = socket.getLocalPort();
+        socket.close();
+        FleetAgent prober = agentWithLocalPort(deadPort);
+        prober.checkIn();
+        var app = FleetJson.mapper().readTree(requests.poll().body())
+                .path("status").path("app");
+        assertEquals("degraded", app.path("state").asText());
+        assertEquals("error", app.path("backendHealth").asText());
+        assertFalse(app.has("backendHealthMs") && !app.path("backendHealthMs").isNull(),
+                "a failed probe must not invent a latency");
+    }
+
+    /** An agent whose injected Environment advertises {@code local.server.port}. */
+    private FleetAgent agentWithLocalPort(int port) {
+        org.springframework.mock.env.MockEnvironment env = new org.springframework.mock.env.MockEnvironment();
+        env.setProperty("local.server.port", String.valueOf(port));
+        FleetAgent prober = new FleetAgent(packages, null, null, new PluginKioskService(packages),
+                null, null, null, env, null, "http://127.0.0.1:" + server.getAddress().getPort(),
+                KEY_HEX, "", 3600, 10, null,
+                new FleetBakedIdentity("", new byte[0], "test-device", "test-machine-code"),
+                java.time.Clock.systemUTC(), temp.resolve("runtime"));
+        prober.replaceDefaultsForTest(defaults);
+        return prober;
     }
 
     @Test
@@ -229,6 +286,85 @@ class FleetAgentTest {
                 + agent.deviceId() + ":"
                 + FleetMac.sha256Hex(request.body()));
         assertEquals(expected, headers.get("x-fleet-mac"));
+    }
+
+    @Test
+    void startupSweepsStaleDownloadArchives() throws Exception {
+        // §5.4 leftovers: a refused apply or a crashed download must not sit in
+        // fleet/downloads forever (~hundreds of MB each); the next startup sweeps it.
+        java.nio.file.Path runtime = temp.resolve("runtime-sweep");
+        java.nio.file.Path downloads = runtime.resolve("fleet").resolve("downloads");
+        java.nio.file.Files.createDirectories(downloads);
+        java.nio.file.Files.writeString(downloads.resolve("iFlow-4.0.9-linux-arm64-portable.zip"), "stale");
+        java.nio.file.Files.writeString(downloads.resolve("pkg_x.pkg.part"), "partial");
+        FleetAgent sweeper = new FleetAgent(packages, null, null, new PluginKioskService(packages),
+                null, null, null, null, null, "http://127.0.0.1:1", KEY_HEX, "", 3600, 10, null,
+                new FleetBakedIdentity("", new byte[0], "test-device", "test-machine-code"),
+                java.time.Clock.systemUTC(), runtime);
+        assertTrue(sweeper.isActive());
+        try (var files = java.nio.file.Files.list(downloads)) {
+            assertEquals(0, files.count(), "startup must sweep stale download files");
+        }
+    }
+
+    @Test
+    void firstCheckInWaitsBoundedForTheOfficialPluginSeeder() throws Exception {
+        // Observed live: the first check-in of a fresh install fired before the seeder
+        // finished and reported an empty plugins[] for a whole check interval.
+        OfficialPluginSeeder neverFinished =
+                new OfficialPluginSeeder(packages, temp.resolve("no-official-dir").toString());
+        org.springframework.beans.factory.ObjectProvider<OfficialPluginSeeder> provider =
+                new org.springframework.beans.factory.ObjectProvider<>() {
+                    @Override
+                    public OfficialPluginSeeder getIfAvailable() {
+                        return neverFinished;
+                    }
+
+                    @Override
+                    public OfficialPluginSeeder getObject() {
+                        return neverFinished;
+                    }
+                };
+        FleetAgent waiting = new FleetAgent(packages, null, null, new PluginKioskService(packages),
+                null, null, null, null, provider, "http://127.0.0.1:1", KEY_HEX, "", 3600, 10, null,
+                new FleetBakedIdentity("", new byte[0], "test-device", "test-machine-code"),
+                java.time.Clock.systemUTC(), temp.resolve("runtime-seeding"));
+        long start = System.nanoTime();
+        waiting.awaitInitialSeeding(150_000_000L); // 150 ms budget
+        assertTrue(System.nanoTime() - start >= 100_000_000L,
+                "an unfinished seeder must hold the first check-in for (at most) the budget");
+        waiting.awaitInitialSeeding(150_000_000L);
+        assertTrue(System.nanoTime() - start < 1_000_000_000L,
+                "the wait happens once; later ticks must not re-wait");
+    }
+
+    @Test
+    void checkInTimestampFollowsTheClockAcrossRequests() throws Exception {
+        // Regression: `new FleetClient(config, clock.instant()::toEpochMilli)` binds the
+        // method reference to the Instant captured AT CONSTRUCTION, so every request
+        // carried the JVM-start timestamp and the server's ±300 s clock window rejected
+        // the terminal five minutes after boot. The supplier must re-read the clock.
+        java.util.concurrent.atomic.AtomicReference<java.time.Instant> now =
+                new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.now());
+        java.time.Clock advancing = new java.time.Clock() {
+            @Override public java.time.Instant instant() { return now.get(); }
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+        };
+        FleetAgent timed = new FleetAgent(packages, null, null, new PluginKioskService(packages),
+                null, null, null, null, null, "http://127.0.0.1:" + server.getAddress().getPort(),
+                KEY_HEX, "", 3600, 10, null,
+                new FleetBakedIdentity("", new byte[0], "test-device", "test-machine-code"),
+                advancing, temp.resolve("runtime-timed"));
+        timed.replaceDefaultsForTest(defaults);
+        timed.checkIn();
+        String first = requests.poll().headers().get("x-fleet-ts");
+        now.set(now.get().plusSeconds(600)); // beyond the server's ±300 s window
+        timed.checkIn();
+        String second = requests.poll().headers().get("x-fleet-ts");
+        assertNotEquals(first, second,
+                "the request timestamp must advance with the clock, never freeze at construction");
+        assertTrue(Long.parseLong(second) > Long.parseLong(first));
     }
 
     // ── commands + ack idempotency ──────────────────────────────────────────────
@@ -391,6 +527,92 @@ class FleetAgentTest {
                 "2026-12-18 10:00:00.001 INFO [main] fan.summer.App - quiet\n", StandardCharsets.UTF_8);
         agent.uploadSessionLogs();
         assertEquals(0, requests.size());
+    }
+
+    /**
+     * Regression (fleet E2E audit): the §2.5 log upload destroyed every pending
+     * acknowledgement. {@code sendLogChunk} snapshotted {@code pendingAcks()} and called
+     * {@code clearAcks} after the 2xx — but never put the acks into the request body — so
+     * during a maintenance session (where log uploads ride every tick) each command ack
+     * was deleted before it could reach the server. Commands then stayed {@code delivered}
+     * forever and their side effects re-ran on every check-in; the console's session
+     * command pills never left 已排队 · 待送达.
+     */
+    @Test
+    void sessionLogUploadCarriesPendingAcks() throws Exception {
+        Path logDir = temp.resolve("runtime").resolve("logs");
+        Files.createDirectories(logDir);
+        Files.writeString(logDir.resolve("fengyu.log"),
+                "2026-12-18 10:00:00.001 INFO [main] fan.summer.App - line\n", StandardCharsets.UTF_8);
+
+        long endsAt = System.currentTimeMillis() + 60_000;
+        agent.applyResponse(FleetJson.mapper().readTree(
+                "{\"session\":{\"id\":\"s_acks\",\"pollSeconds\":10,\"endsAt\":" + endsAt + "}}"));
+
+        // A command executed on an earlier tick left an ack behind.
+        agent.stateStore().complete("c_regression", true, Map.of("state", "restarting"), null,
+                System.currentTimeMillis());
+
+        agent.uploadSessionLogs();
+
+        CapturedRequest logs = requests.stream()
+                .filter(r -> r.path().equals("/v1/logs"))
+                .findFirst().orElseThrow();
+        JsonNode payload = FleetJson.mapper().readTree(logs.body());
+        var acks = payload.path("acks");
+        assertEquals(1, acks.size(), "the pending ack must ride the /v1/logs request");
+        assertEquals("c_regression", acks.get(0).path("commandId").asText());
+        assertTrue(acks.get(0).path("ok").asBoolean());
+        // ...and it is consumed by this request (not re-sent forever).
+        assertEquals(0, agent.stateStore().pendingAcks().size());
+    }
+
+    /**
+     * Regression (fleet E2E): command params were parsed with
+     * {@code DoubleNode.canConvertToLong()} — a RANGE check — so any fractional number in
+     * long range arrived at the shell truncated ({@code kiosk.setZoom factor 1.1} reached
+     * the bridge as {@code 1}). Integral numbers keep their long value, fractions keep
+     * theirs.
+     */
+    @Test
+    void fractionalCommandParamsSurviveParsing() throws Exception {
+        com.fasterxml.jackson.databind.JsonNode node = FleetJson.mapper().readTree(
+                "{\"factor\": 1.1, \"count\": 3}");
+        Object factor = FleetAgent.valueOf(node.get("factor"));
+        assertTrue(factor instanceof java.math.BigDecimal, "1.1 must stay fractional: " + factor);
+        assertEquals(0, new java.math.BigDecimal("1.1").compareTo((java.math.BigDecimal) factor));
+        Object count = FleetAgent.valueOf(node.get("count"));
+        assertEquals(3L, count);
+    }
+
+    /**
+     * Regression (fleet E2E): after a server STATE RESET the defaultsRevision counter
+     * restarts at 1 while a long-lived terminal still carried a higher revision — the
+     * equality check then silently skipped EVERY new cloud default (a locked logLevel and
+     * a changed check-in interval never reached the terminal). The applied document hash
+     * makes a content change apply even when the revision number moves backwards.
+     */
+    @Test
+    void defaultsApplyWhenTheDocumentChangesDespiteAStaleRevision() throws Exception {
+        long endsAt = 0;
+        String docA = "{\"protocol\":1,\"defaultsRevision\":7,\"policyRevision\":1,"
+                + "\"defaults\":{\"platform\":{\"logLevel\":\"WARN\"}},\"locks\":[]}";
+        String docB = "{\"protocol\":1,\"defaultsRevision\":2,\"policyRevision\":2,"
+                + "\"defaults\":{\"platform\":{\"logLevel\":\"WARN\"},"
+                + "\"locks\":[\"platform.logLevel\"]}}";
+        agent.applyResponse(FleetJson.mapper().readTree(docA));
+        assertEquals(7, agent.stateStore().defaultsRevision());
+        settings.clear();
+        // Server state reset: revision goes BACKWARDS (7 -> 2) but the content differs
+        // (a lock was added). The document must still be applied.
+        agent.applyResponse(FleetJson.mapper().readTree(docB));
+        assertTrue(settings.containsKey("logging.level"),
+                "a changed document must apply even when the revision moved backwards");
+        // Identical document + identical revision: NOT re-applied (idempotent).
+        settings.clear();
+        agent.applyResponse(FleetJson.mapper().readTree(docB));
+        assertFalse(settings.containsKey("logging.level"));
+        assertEquals(2, agent.stateStore().defaultsRevision());
     }
 
     // ── app update pause (§5.4) ─────────────────────────────────────────────────

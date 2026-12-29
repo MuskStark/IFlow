@@ -61,6 +61,10 @@ final class FleetStateStore {
     private Session session;
     private UpdateInProgress updateInProgress;
     private List<AckEntry> acks = new ArrayList<>();
+    /** Hash of the last APPLIED defaults document — a stale revision from an older server
+     * generation must not silently ignore a different document (E2E-verified: after a server
+     * state reset every terminal skipped cloud defaults+locks until the counter caught up). */
+    private String defaultsDocumentHash = "";
 
     FleetStateStore(Path runtimeRoot) {
         Path dir = runtimeRoot.resolve("fleet");
@@ -127,6 +131,7 @@ final class FleetStateStore {
             if (defaultsRevision >= 0) {
                 this.defaultsRevision = defaultsRevision;
             }
+            this.defaultsDocumentHash = documentHash(defaults, locks);
             if (policyRevision >= 0) {
                 this.policyRevision = policyRevision;
             }
@@ -137,6 +142,28 @@ final class FleetStateStore {
                 this.locks = locks;
             }
             save();
+        }
+    }
+
+    /** The hash of the last applied defaults document ("" for never-applied). */
+    String defaultsDocumentHash() {
+        synchronized (lock) {
+            return defaultsDocumentHash;
+        }
+    }
+
+    /** Canonical sha256 over the defaults+locks document content. */
+    static String documentHash(Map<String, Object> defaults, List<String> locks) {
+        try {
+            java.util.LinkedHashMap<String, Object> canonical = new java.util.LinkedHashMap<>();
+            canonical.put("defaults", defaults == null ? Map.of() : defaults);
+            java.util.List<String> sorted = locks == null ? java.util.List.of() : locks.stream().sorted().toList();
+            canonical.put("locks", sorted);
+            byte[] raw = FleetJson.mapper().writeValueAsBytes(canonical);
+            return java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(raw));
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -280,6 +307,7 @@ final class FleetStateStore {
         root.put("clientSeq", clientSeq);
         root.put("defaultsRevision", defaultsRevision);
         root.put("policyRevision", policyRevision);
+        root.put("defaultsDocumentHash", defaultsDocumentHash);
         root.put("intervalOverrideSeconds", intervalOverrideSeconds);
         root.set("defaults", FleetJson.mapper().valueToTree(defaults));
         ArrayNode lockArray = root.putArray("locks");
@@ -327,6 +355,7 @@ final class FleetStateStore {
             clientSeq = state.path("clientSeq").asLong(0);
             defaultsRevision = state.path("defaultsRevision").asLong(-1);
             policyRevision = state.path("policyRevision").asLong(-1);
+            defaultsDocumentHash = state.path("defaultsDocumentHash").asText("");
             intervalOverrideSeconds = state.path("intervalOverrideSeconds").asInt(-1);
             defaults = jsonToMap(state.get("defaults"));
             locks = new ArrayList<>();

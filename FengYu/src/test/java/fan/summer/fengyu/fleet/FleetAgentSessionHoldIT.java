@@ -67,7 +67,7 @@ class FleetAgentSessionHoldIT {
 
         PluginPackageService packages = new PluginPackageService(runtime.resolve("plugins").toString());
         FleetAgent agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), null,
-                null, null, "", "", "", 3600, 10, null,
+                null, null, null, null, "", "", "", 3600, 10, null,
                 new FleetBakedIdentity(BASE, HexFormat.of().parseHex(KEY_HEX),
                         deviceId, HexFormat.of().formatHex(machine)),
                 Clock.systemUTC(), runtime);

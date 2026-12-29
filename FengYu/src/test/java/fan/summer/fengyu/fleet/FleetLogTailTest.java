@@ -174,6 +174,18 @@ class FleetLogTailTest {
     }
 
     @Test
+    void timestampsAreParsedInTheWritersLocalZoneNotUtc() {
+        // logback renders LOCAL wall time; parsing it as UTC shifted every uploaded line
+        // by the host's UTC offset (a full 8 h on CST deployments). The zone is explicit
+        // here so the assertion holds in any CI timezone.
+        String raw = "2026-12-18 10:00:00.000 INFO [t] p.E - hello";
+        long utc = FleetLogTail.parseLine(raw, java.time.ZoneOffset.UTC).ts();
+        long cst = FleetLogTail.parseLine(raw, java.time.ZoneOffset.ofHours(8)).ts();
+        assertEquals(-8 * 3600_000L, cst - utc,
+                "10:00 in UTC+8 is 8 h EARLIER in absolute terms than 10:00 UTC");
+    }
+
+    @Test
     void linesListIsImmutableForUploadSafety() throws Exception {
         Path file = writeLog("2026-12-18 10:00:00.001 INFO [t] p.E - x");
         FleetLogTail.Chunk chunk = new FleetLogTail(redactorWithSecret("x")).chunk(file, null);

@@ -120,7 +120,7 @@ class FleetAgentLiveServerIT {
         // deviceId (license.client-id) and machineCode. Using `Baked` lets this IT pick a
         // fresh device id + fake machine code — the operator-override constructor would
         // derive both from the real host, which is not hermetic.
-        fan.summer.fengyu.license.FleetAccess.Baked baked = new fan.summer.fengyu.license.FleetAccess.Baked(
+        FleetBakedIdentity baked = new FleetBakedIdentity(
                 BASE, HexFormat.of().parseHex(KEY_HEX), deviceId, machineCode);
         agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), logging,
                 null, null, "", "", "", 3600, 10, null,

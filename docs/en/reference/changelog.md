@@ -62,6 +62,18 @@ CHANGELOG.md instead.
   operator overlay `trusted-plugin-publishers.json` into the terminal's `.fengyu` runtime
   directory.
 
+### 🐛 Fixed
+- **Sealed builds crashed at startup in APP mode** once the cloud-control (fleet) agent
+  existed in the same build: the sealer vaults every `fan/summer/fengyu/license/*` class into
+  the encrypted `META-INF/fengyu/license.bin` blob, but plain fleet code still referenced
+  `FleetAccess$Baked` directly, so Spring bean creation died with `NoClassDefFoundError` before
+  the web port opened (Electron dialog "Failed to start backend — backend exited before
+  reporting FENGYU_PORT"). Baked fleet constants now reach the agent through a plain
+  `FleetBakedIdentityProvider` bridge (`FleetAccessBridge`, registered from the decrypted vault
+  by `Bootstrap`), and a new build gate fails any sealed build whose remaining plain classes
+  still reference vaulted license classes. Affects 4.0.8 and 4.0.9 APP mode (SETUP mode was
+  never affected); the Windows portable and UOS artifacts are rebuilt with the fix.
+
 ## [4.0.8] — 2026-12-18
 
 ### ✨ Added

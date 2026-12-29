@@ -13,7 +13,9 @@ import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.Properties;
 import java.util.jar.JarEntry;
 import java.util.jar.Manifest;
@@ -79,6 +81,7 @@ public final class LicenseProtector {
         String storepass = required(properties, "license.signing-storepass", propertiesPath);
 
         int sealed = seal(jar);
+        verifyNoPlainReferencesToVaultedClasses(jar, sealedInternalNames(jar));
         applySealManifestAttribute(jar);
         sign(jar, keystore, alias, storepass);
         verifySignerFingerprint(jar);
@@ -139,6 +142,133 @@ public final class LicenseProtector {
             }
         }
         return true;
+    }
+
+    /**
+     * True for the plain vault-bootstrapper classes ({@link #PLAIN_CLASSES}): they are the
+     * SANCTIONED vault access points, so their resource-path strings for vaulted classes
+     * (Bootstrap's reflective vault lookups) must not fail the gate.
+     */
+    private static boolean isPlainBootstrapperEntry(String entryName) {
+        if (!entryName.startsWith(LICENSE_PACKAGE_RESOURCE) || !entryName.endsWith(".class")) {
+            return false;
+        }
+        String simple = entryName.substring(LICENSE_PACKAGE_RESOURCE.length(), entryName.length() - ".class".length());
+        for (String plain : PLAIN_CLASSES) {
+            if (simple.equals(plain) || simple.startsWith(plain + "$")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The slashed internal names of the classes just sealed into {@code jar}'s vault —
+     * decrypted back out of the blob, so the checked set can never drift from what was
+     * actually sealed. Production path only (a sealed {@code LicenseSeal} carries the key).
+     */
+    static Set<String> sealedInternalNames(Path jar) throws Exception {
+        byte[] blob;
+        try (JarFile sealed = new JarFile(jar.toFile())) {
+            JarEntry blobEntry = sealed.getJarEntry(LicenseSeal.BLOB_RESOURCE);
+            if (blobEntry == null) {
+                throw new IllegalStateException("sealed jar is missing " + LicenseSeal.BLOB_RESOURCE);
+            }
+            try (InputStream in = sealed.getInputStream(blobEntry)) {
+                blob = in.readAllBytes();
+            }
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (String dotted : LicenseSeal.decryptBlob(blob, LicenseSeal.blobKey()).keySet()) {
+            names.add(dotted.replace('.', '/'));
+        }
+        return names;
+    }
+
+    /**
+     * Fails the build when any class that remains PLAIN in the sealed jar references a
+     * vaulted license class. The vault is reachable ONLY through {@code Bootstrap}'s
+     * dedicated class loader (which serves {@code LicenseGuard} and the bridge beans it
+     * registers), so a plain reference — a constant-pool entry or even just a constructor
+     * parameter type — would throw {@code NoClassDefFoundError} at runtime, during Spring
+     * bean creation: the customer sees a dead backend instead of a failed build.
+     */
+    static void verifyNoPlainReferencesToVaultedClasses(Path jar, Set<String> vaultedInternalNames)
+            throws Exception {
+        Map<String, String> violations = new LinkedHashMap<>();
+        try (JarFile sealed = new JarFile(jar.toFile())) {
+            var entries = sealed.entries();
+            while (entries.hasMoreElements()) {
+                JarEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (entry.isDirectory() || name.equals(LicenseSeal.BLOB_RESOURCE) || isPlainBootstrapperEntry(name)) {
+                    continue;
+                }
+                for (String referenced : vaultedReferences(readAll(sealed, entry), vaultedInternalNames)) {
+                    violations.put(name, referenced);
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new IllegalStateException(
+                    "sealed build would not link — plain classes reference vaulted license classes "
+                            + "(NoClassDefFoundError at runtime, bean creation dies before the web port opens): "
+                            + violations.entrySet().stream()
+                                    .map(e -> e.getKey() + " -> " + e.getValue())
+                                    .collect(java.util.stream.Collectors.joining("; "))
+                            + ". Move the reference behind a Bootstrap-registered vault bean "
+                            + "(see FleetAccessBridge / fan.summer.fengyu.fleet.FleetBakedIdentityProvider).");
+        }
+    }
+
+    /**
+     * The vaulted internal names (if any) referenced by raw class-file bytes: finds
+     * {@code fan/summer/fengyu/license/} prefixes and checks whether the full internal
+     * name that follows is one of the vaulted ones.
+     */
+    static Set<String> vaultedReferences(byte[] bytecode, Set<String> vaultedInternalNames) {
+        Set<String> hits = new LinkedHashSet<>();
+        int from = 0;
+        while (true) {
+            int at = indexOf(bytecode, LICENSE_PACKAGE_RESOURCE_ASCII, from);
+            if (at < 0) {
+                return hits;
+            }
+            int nameStart = at + LICENSE_PACKAGE_RESOURCE_ASCII.length;
+            int end = nameStart;
+            while (end < bytecode.length && isNameByte(bytecode[end])) {
+                end++;
+            }
+            String candidate = LICENSE_PACKAGE_RESOURCE
+                    + new String(bytecode, nameStart, end - nameStart, java.nio.charset.StandardCharsets.US_ASCII);
+            if (vaultedInternalNames.contains(candidate)) {
+                hits.add(candidate);
+            }
+            from = end;
+        }
+    }
+
+    /** {@code fan/summer/fengyu/license/} as ASCII bytes for the raw byte scan. */
+    private static final byte[] LICENSE_PACKAGE_RESOURCE_ASCII =
+            LICENSE_PACKAGE_RESOURCE.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    /** Internal-name characters: class-file names use {@code A-Za-z0-9}, {@code _}, {@code $}, {@code /}. */
+    private static boolean isNameByte(byte b) {
+        return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+                || b == '_' || b == '$' || b == '/';
+    }
+
+    private static int indexOf(byte[] data, byte[] pattern, int from) {
+        outer:
+        for (int i = from; i <= data.length - pattern.length; i++) {
+            for (int j = 0; j < pattern.length; j++) {
+                if (data[i + j] != pattern[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
     }
 
     /**

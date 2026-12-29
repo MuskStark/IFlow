@@ -67,7 +67,15 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
     private volatile FleetClient client;
     private volatile FleetRedactor redactor;
 
-    /** Production constructor — Spring instantiates this bean in APP mode only. */
+    /**
+     * Production constructor — Spring instantiates this bean in APP mode only. The baked
+     * license constants arrive through the PLAIN {@link FleetBakedIdentityProvider}
+     * bridge ({@code fan.summer.fengyu.license.FleetAccessBridge}, registered from the
+     * vault by {@code Bootstrap} on sealed builds): this class must never NAME a license
+     * class, because on sealed builds those live only inside the encrypted vault blob and
+     * a plain reference — even just a constructor parameter type — fails to link with
+     * {@code NoClassDefFoundError} during bean creation.
+     */
     @Autowired
     public FleetAgent(PluginPackageService packages,
                       PluginProcessManager processes,
@@ -76,6 +84,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       LoggingLevelService logging,
                       ObjectProvider<FleetShellBridge> shellProvider,
                       PluginTrustStore trustStore,
+                      ObjectProvider<FleetBakedIdentityProvider> bakedIdentityProvider,
                       @Value("${fengyu.fleet.endpoint:}") String endpoint,
                       @Value("${fengyu.fleet.key:}") String key,
                       @Value("${fengyu.fleet.tls-pin-sha256:}") String tlsPin,
@@ -84,11 +93,16 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       @Value("${fengyu.fleet.name:}") String name) {
         this(packages, processes, lifecycle, kiosk, logging, shellProvider, trustStore,
                 endpoint, key, tlsPin, checkIntervalSeconds, sessionPollSeconds, name,
-                fan.summer.fengyu.license.FleetAccess.baked(), Clock.systemUTC(),
+                effectiveIdentity(bakedIdentityProvider, RuntimePaths.root()), Clock.systemUTC(),
                 RuntimePaths.root());
     }
 
-    /** Full injection constructor (tests and unusual deployments). */
+    /**
+     * Full injection constructor (tests and unusual deployments). {@code baked} carries
+     * the effective identity — baked values with local fallbacks already applied by the
+     * production path; {@code null} means no identity at all (agent inert unless operator
+     * env supplies endpoint + key).
+     */
     public FleetAgent(PluginPackageService packages,
                       PluginProcessManager processes,
                       PluginLifecycleOrchestrator lifecycle,
@@ -98,7 +112,7 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
                       PluginTrustStore trustStore,
                       String operatorEndpoint, String operatorKeyHex, String tlsPin,
                       int checkIntervalSeconds, int sessionPollSeconds, String name,
-                      fan.summer.fengyu.license.FleetAccess.Baked baked,
+                      FleetBakedIdentity baked,
                       Clock clock, Path runtimeRoot) {
         this.packages = packages;
         this.processes = processes;
@@ -110,16 +124,11 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
         this.operatorEndpoint = operatorEndpoint;
         this.operatorKeyHex = operatorKeyHex;
         this.runtimeRoot = runtimeRoot.toAbsolutePath().normalize();
-        // Device identity: baked on guard-enabled builds, else the same license.client-id
-        // file — one identity across the license and fleet protocols either way.
-        String deviceId = baked != null && baked.deviceId() != null && !baked.deviceId().isBlank()
-                ? baked.deviceId() : fan.summer.fengyu.license.FleetAccess.deviceId(runtimeRoot);
-        String machineCode = baked != null && baked.machineCode() != null && !baked.machineCode().isBlank()
-                ? baked.machineCode() : fan.summer.fengyu.license.FleetAccess.machineCode();
         this.config = FleetConfig.of(
                 baked == null ? "" : baked.endpointBaseUrl(),
                 baked == null ? new byte[0] : baked.macKey(),
-                deviceId, machineCode,
+                baked == null ? "" : baked.deviceId(),
+                baked == null ? "" : baked.machineCode(),
                 operatorEndpoint, operatorKeyHex, tlsPin,
                 checkIntervalSeconds, sessionPollSeconds, name);
         this.clock = clock;
@@ -148,6 +157,31 @@ public class FleetAgent implements ApplicationListener<ApplicationReadyEvent> {
     /** Whether the agent has a usable endpoint/key (false = inert). */
     public boolean isActive() {
         return config.enabled();
+    }
+
+    /**
+     * Resolves the effective identity through the plain bridge: baked values win, blank
+     * baked identity fields fall back to the local device id / machine code (one identity
+     * across the license and fleet protocols either way). A missing bridge (no license
+     * beans in this context at all) yields the empty identity — the agent stays inert
+     * unless operator env supplies endpoint + key.
+     */
+    private static FleetBakedIdentity effectiveIdentity(
+            ObjectProvider<FleetBakedIdentityProvider> provider, Path runtimeRoot) {
+        FleetBakedIdentityProvider source = provider == null ? null : provider.getIfAvailable();
+        if (source == null) {
+            return FleetBakedIdentity.empty();
+        }
+        FleetBakedIdentity baked = source.baked();
+        if (baked == null) {
+            return source.fallbackIdentity(runtimeRoot);
+        }
+        FleetBakedIdentity fallback = source.fallbackIdentity(runtimeRoot);
+        return new FleetBakedIdentity(
+                baked.endpointBaseUrl(),
+                baked.macKey(),
+                baked.deviceId().isBlank() ? fallback.deviceId() : baked.deviceId(),
+                baked.machineCode().isBlank() ? fallback.machineCode() : baked.machineCode());
     }
 
     /** The wire deviceId (package-private: tests assert payloads against it). */

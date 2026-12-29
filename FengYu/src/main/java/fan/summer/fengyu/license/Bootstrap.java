@@ -56,9 +56,19 @@ public class Bootstrap implements BeanDefinitionRegistryPostProcessor {
 
     private static final String GUARD_CLASS = "fan.summer.fengyu.license.LicenseGuard";
     private static final String SELF_CLASS_RESOURCE = "fan/summer/fengyu/license/Bootstrap.class";
+    /**
+     * Vault-side adapter behind the PLAIN fleet interface
+     * {@code fan.summer.fengyu.fleet.FleetBakedIdentityProvider}: plain code must never
+     * name a license class (a constructor signature is enough to fail linking), so the
+     * fleet agent consumes the baked constants through this registered bridge instead.
+     */
+    private static final String FLEET_BRIDGE_CLASS = "fan.summer.fengyu.license.FleetAccessBridge";
+    private static final String SELF_FLEET_BRIDGE_RESOURCE = "fan/summer/fengyu/license/FleetAccessBridge.class";
 
     /** Bean name — must match Spring's default naming for the scanned component case. */
     private static final String GUARD_BEAN = "licenseGuard";
+    /** Bean name — must match Spring's default naming for {@link #FLEET_BRIDGE_CLASS}. */
+    private static final String FLEET_BRIDGE_BEAN = "fleetAccessBridge";
 
     @Override
     public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry registry) {
@@ -70,7 +80,8 @@ public class Bootstrap implements BeanDefinitionRegistryPostProcessor {
             }
             Path artifact = artifactPath();
             if (artifact != null && Files.isRegularFile(artifact)) {
-                if (registry.containsBeanDefinition(GUARD_BEAN)) {
+                if (registry.containsBeanDefinition(GUARD_BEAN)
+                        || registry.containsBeanDefinition(FLEET_BRIDGE_BEAN)) {
                     // The scan found plain license classes despite a sealed jar — the
                     // package leaked outside the vault. Refuse to run.
                     halt();
@@ -84,6 +95,11 @@ public class Bootstrap implements BeanDefinitionRegistryPostProcessor {
                 GenericBeanDefinition definition = new GenericBeanDefinition();
                 definition.setBeanClassName(GUARD_CLASS);
                 registry.registerBeanDefinition(GUARD_BEAN, definition);
+            }
+            if (!registry.containsBeanDefinition(FLEET_BRIDGE_BEAN)) {
+                GenericBeanDefinition definition = new GenericBeanDefinition();
+                definition.setBeanClassName(FLEET_BRIDGE_CLASS);
+                registry.registerBeanDefinition(FLEET_BRIDGE_BEAN, definition);
             }
         } catch (Throwable t) {
             halt();
@@ -110,7 +126,8 @@ public class Bootstrap implements BeanDefinitionRegistryPostProcessor {
                 halt();
                 return;
             }
-            if (jar.getJarEntry(GUARD_CLASS.replace('.', '/') + ".class") != null) {
+            if (jar.getJarEntry(GUARD_CLASS.replace('.', '/') + ".class") != null
+                    || jar.getJarEntry(SELF_FLEET_BRIDGE_RESOURCE) != null) {
                 // A sealed jar must not also ship plain vault classes.
                 halt();
                 return;
@@ -127,6 +144,7 @@ public class Bootstrap implements BeanDefinitionRegistryPostProcessor {
             definition.setBeanClass(guard);
             definition.setInstanceSupplier(() -> instantiate(guard));
             registry.registerBeanDefinition(GUARD_BEAN, definition);
+            registerVaultBean(vault, FLEET_BRIDGE_CLASS, FLEET_BRIDGE_BEAN, registry);
         }
     }
 
@@ -137,6 +155,16 @@ public class Bootstrap implements BeanDefinitionRegistryPostProcessor {
             halt();
             throw new IllegalStateException(t);
         }
+    }
+
+    /** Registers one vault class as a bean created through the vault loader. */
+    private void registerVaultBean(VaultClassLoader vault, String className, String beanName,
+            BeanDefinitionRegistry registry) throws Exception {
+        Class<?> beanClass = vault.loadClass(className);
+        GenericBeanDefinition definition = new GenericBeanDefinition();
+        definition.setBeanClass(beanClass);
+        definition.setInstanceSupplier(() -> instantiate(beanClass));
+        registry.registerBeanDefinition(beanName, definition);
     }
 
     private static boolean hasSignatureFile(JarFile jar) {

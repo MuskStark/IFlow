@@ -71,7 +71,10 @@ class FleetAgentTest {
         packages = new PluginPackageService(temp.resolve("plugins").toString());
         agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), null,
                 null, null, "http://127.0.0.1:" + port, KEY_HEX, "", 3600, 10, null,
-                null, java.time.Clock.systemUTC(), temp.resolve("runtime"));
+                // Direct construction no longer derives identity from the license
+                // fallbacks (those need the bridge); supply a hermetic one instead.
+                new FleetBakedIdentity("", new byte[0], "test-device", "test-machine-code"),
+                java.time.Clock.systemUTC(), temp.resolve("runtime"));
         defaults = new FleetDefaults(settingsSeam(), temp.resolve("runtime").resolve("plugin-data"));
         agent.replaceDefaultsForTest(defaults);
     }
@@ -146,7 +149,7 @@ class FleetAgentTest {
 
     @Test
     void licenseBakedValuesActivateTheAgent() {
-        fan.summer.fengyu.license.FleetAccess.Baked baked = new fan.summer.fengyu.license.FleetAccess.Baked(
+        FleetBakedIdentity baked = new FleetBakedIdentity(
                 "https://fleet.baked.example", new byte[] {1}, "baked-device", "baked-mc");
         FleetAgent active = new FleetAgent(null, null, null, null, null, null, null,
                 "", "", "", 3600, 10, null, baked, java.time.Clock.systemUTC(), temp);

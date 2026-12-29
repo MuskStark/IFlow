@@ -6,7 +6,8 @@ import java.util.Locale;
  * Immutable, fully resolved fleet-agent configuration (fleet-protocol.md §1/§2.1).
  *
  * <p>Resolution order — baked license values win when the recurring guard is enabled for
- * this build ({@link fan.summer.fengyu.license.FleetAccess#baked()}); otherwise the
+ * this build (delivered as a plain {@link FleetBakedIdentity} via the
+ * {@link FleetBakedIdentityProvider} bridge); otherwise the
  * operator-supplied {@code fengyu.fleet.endpoint} + {@code FENGYU_FLEET_KEY} apply. When
  * neither source yields an endpoint AND a key, {@link #enabled()} is {@code false} and the
  * agent is fully inert: no threads, no network traffic.

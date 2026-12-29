@@ -68,7 +68,7 @@ class FleetAgentSessionHoldIT {
         PluginPackageService packages = new PluginPackageService(runtime.resolve("plugins").toString());
         FleetAgent agent = new FleetAgent(packages, null, null, new PluginKioskService(packages), null,
                 null, null, "", "", "", 3600, 10, null,
-                new fan.summer.fengyu.license.FleetAccess.Baked(BASE, HexFormat.of().parseHex(KEY_HEX),
+                new FleetBakedIdentity(BASE, HexFormat.of().parseHex(KEY_HEX),
                         deviceId, HexFormat.of().formatHex(machine)),
                 Clock.systemUTC(), runtime);
         agent.replaceDefaultsForTest(new FleetDefaults(new FleetDefaults.PlatformSettings() {

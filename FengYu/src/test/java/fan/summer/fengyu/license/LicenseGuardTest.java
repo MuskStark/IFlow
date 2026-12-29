@@ -1,8 +1,13 @@
 package fan.summer.fengyu.license;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.core.read.ListAppender;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -36,12 +41,21 @@ class LicenseGuardTest {
     private MutableClock clock;
     private LicenseState state;
     private AtomicInteger terminations;
+    private ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logEvents;
 
     @BeforeEach
     void setUp() {
         clock = new MutableClock(Instant.parse("2026-11-27T00:00:00Z"));
         state = new LicenseState(temp.resolve("license.state"), KEY);
         terminations = new AtomicInteger();
+        logEvents = new ListAppender<>();
+        logEvents.start();
+        ((Logger) LoggerFactory.getLogger(LicenseGuard.class)).addAppender(logEvents);
+    }
+
+    @AfterEach
+    void detachLogCapture() {
+        ((Logger) LoggerFactory.getLogger(LicenseGuard.class)).detachAppender(logEvents);
     }
 
     /** Controllable client: returns queued responses and counts attempts. */
@@ -51,6 +65,11 @@ class LicenseGuardTest {
 
         StubClient(List<Optional<Instant>> responses) {
             super("", new byte[0]);
+            this.responses = new ArrayDeque<>(responses);
+        }
+
+        StubClient(String endpoint, List<Optional<Instant>> responses) {
+            super(endpoint, new byte[0]);
             this.responses = new ArrayDeque<>(responses);
         }
 
@@ -162,6 +181,33 @@ class LicenseGuardTest {
 
         assertEquals(1, client.fetches);
         assertEquals(1, terminations.get());
+    }
+
+    @Test
+    void terminationLogsExactlyOneDiagnosabilityLineWithHostAndPort() {
+        state.save(clock.instant().plus(Duration.ofDays(1)));
+        clock.advance(Duration.ofDays(2));
+        StubClient client = new StubClient("https://guard.example:8443", List.of());
+
+        guard(client).evaluate();
+
+        assertEquals(1, terminations.get());
+        assertEquals(1, logEvents.list.size());
+        var event = logEvents.list.getFirst();
+        assertEquals(Level.WARN, event.getLevel());
+        assertEquals("license endpoint unreachable — halting (guard.example:8443)",
+                event.getFormattedMessage());
+    }
+
+    @Test
+    void toleratedFailureWhileTheGrantIsValidLogsNothing() {
+        state.save(clock.instant().plus(Duration.ofDays(3)));
+        StubClient client = new StubClient("https://guard.example:8443", List.of());
+
+        guard(client).evaluate();
+
+        assertEquals(0, terminations.get());
+        assertEquals(List.of(), logEvents.list);
     }
 
     @Test

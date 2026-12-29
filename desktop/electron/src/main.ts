@@ -1,4 +1,5 @@
 import { app, dialog, session } from 'electron'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveLayout } from './backend/runtime-layout'
 import { genToken } from './util/token'
@@ -16,7 +17,7 @@ import { registerUpdateIpc } from './ipc/update'
 import { registerNotificationIpc } from './ipc/notification'
 import { createMainWindow } from './window/create-window'
 import { createSplashWindow, sendProgress, destroySplash } from './window/create-splash'
-import { initLogger } from './desktop/logger'
+import { initLogger, resolveLogDir } from './desktop/logger'
 import { acquireSingleInstanceLock } from './desktop/single-instance'
 import { createTray } from './desktop/tray'
 import { createGracefulQuitHandler } from './desktop/graceful-quit'
@@ -383,7 +384,22 @@ async function bootstrap(): Promise<void> {
           'or use the iFlow build that bundles a JRE.',
       )
     } else {
-      dialog.showErrorBox('Failed to start backend', msg)
+      // Diagnosability: the backend's captured stdout is usually the only record of WHY
+      // it died before reporting its port (e.g. the 4.0.8/4.0.9 sealed-jar
+      // NoClassDefFoundError during Spring bean creation). Surface its tail + the log
+      // path in the dialog instead of the bare error line.
+      let details = msg
+      const backendLogPath = join(resolveLogDir(), 'backend-stdout.log')
+      try {
+        if (existsSync(backendLogPath)) {
+          const lines = readFileSync(backendLogPath, 'utf8').split('\n').filter((line) => line.trim().length > 0)
+          const tail = lines.slice(-15).join('\n')
+          if (tail) details += `\n\nLast backend log lines:\n${tail}`
+        }
+      } catch {
+        // The log tail is best-effort context; never mask the original error.
+      }
+      dialog.showErrorBox('Failed to start backend', `${details}\n\nDetails: ${backendLogPath}`)
     }
     app.quit()
     return

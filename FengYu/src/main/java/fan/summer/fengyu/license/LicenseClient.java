@@ -107,6 +107,19 @@ class LicenseClient {
     }
 
     /**
+     * The endpoint's {@code host[:port]} for the guard's single pre-halt diagnosability
+     * line — host and port ONLY: never the path, query, key material or client id.
+     * Empty when no usable endpoint was baked in.
+     */
+    String hostPort() {
+        if (endpoint == null || endpoint.getHost() == null) {
+            return "";
+        }
+        int port = endpoint.getPort();
+        return port == -1 ? endpoint.getHost() : endpoint.getHost() + ":" + port;
+    }
+
+    /**
      * Performs one authorization exchange. Returns the granted expiry on success; empty
      * on any failure — the caller must not learn why.
      */

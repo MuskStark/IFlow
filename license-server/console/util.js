@@ -71,7 +71,8 @@ export function gauge(label, valueText, ratio, foot, cls = '') {
 // 模块图标芯片（含状态点）。mod = { id, state }; kioskActivated 时网页大屏芯片金底。
 export function modchip(mod, { gold = false } = {}) {
   const cls = mod.state === 'error' ? 'modchip err' : mod.state === 'disabled' ? 'modchip off' : (gold ? 'modchip gold' : 'modchip');
-  const c = h('span', { class: cls, title: mod.name || mod.id, role: 'img', 'aria-label': `${mod.name || mod.id}：${stateText(mod.state)}` });
+  const label = displayName(mod.id, mod.name);
+  const c = h('span', { class: cls, title: label, role: 'img', 'aria-label': `${label}：${stateText(mod.state)}` });
   c.append(icon(modIcon(mod.id), 'ic'));
   c.append(h('i', { class: 'st' }));
   return c;
@@ -95,6 +96,14 @@ export function modName(id) {
     'fan.summer.offlinepython': '离线 Python',
   };
   return map[id] || id;
+}
+
+// 模块显示名：控制台目录的中文名优先。终端上报的 name 来自插件 manifest
+// （官方插件为英文名），直接回显会让中文界面混入英文模块名 —— 只有目录里
+// 没有的模块（第三方）才回退到上报名。
+export function displayName(id, reported) {
+  const known = modName(id);
+  return known !== id ? known : (reported || id);
 }
 export function stateText(s) {
   return { ok: '正常', error: '异常', disabled: '已停用', running: '运行中', stopped: '未启动', degraded: '异常', upgrading: '升级中' }[s] || s;

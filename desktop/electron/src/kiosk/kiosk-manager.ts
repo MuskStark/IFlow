@@ -657,7 +657,11 @@ export class KioskEntry {
       reloadCount: this.reloadCount,
       lastReloadReason: this.lastReloadReason,
       heapUsedMb: this.state === 'stopped' ? 0 : this.heapUsedMb,
+      // The ENFORCED guard limits — the fleet/console status views render usage against
+      // them (fleet-protocol.md §2.2 kiosk block: heapLimitMb/nodeLimit).
+      heapLimitMb: this.config.limits?.heapLimitMb ?? null,
       nodes: this.state === 'stopped' ? 0 : this.nodes,
+      nodeLimit: this.config.limits?.nodeLimit ?? null,
       // Effective layout zoom of the page content (1 = 100 %); fixed-layout kiosks report 1.
       zoomFactor: this.zoomAllowed() ? this.currentZoom : 1,
       // Seconds since the kiosk was started (kiosk_open); a stop resets nothing — the

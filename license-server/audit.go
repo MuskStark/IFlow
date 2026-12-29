@@ -143,12 +143,27 @@ func truncateJSONBytes(raw []byte) []byte {
 
 func validRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
+// auditKeySensitive reports whether a parameter key's VALUE must be redacted.
+// Substring matching catches composite names the exact table misses ("loginPwd",
+// "smtpPassword", "brokerToken") — keyId/signature stay visible (identifiers, not
+// secrets), and a bare "key" still redacts via the exact table.
+func auditKeySensitive(k string) bool {
+	lower := strings.ToLower(k)
+	if strings.Contains(lower, "password") || strings.Contains(lower, "pwd") ||
+		strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "apikey") || strings.Contains(lower, "api_key") ||
+		strings.Contains(lower, "mac-key") || strings.Contains(lower, "mackey") {
+		return true
+	}
+	return auditRedactKeys[lower]
+}
+
 func redactWalk(v any) any {
 	switch typed := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for k, val := range typed {
-			if auditRedactKeys[strings.ToLower(k)] {
+			if auditKeySensitive(k) {
 				out[k] = "***"
 				continue
 			}

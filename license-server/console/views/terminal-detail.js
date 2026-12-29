@@ -1,7 +1,7 @@
 // 终端详情 — GET /api/admin/terminals/{id}（terminal + status + settingsStates）
 // 标签页: 概要 / 插件 / 设置 / 日志 / 更新 / 指令历史。
 // 状态模型: lastSeenAt / nextExpectedAt / overdue —— 没有「在线/离线」。
-import { h, icon, pill, stamp, modchip, modIcon, modName, gauge, relPast, relFuture, overdueFor, fmtAbs, fmtClock, fmtClockSec, fmtDateTime, fmtCountdown, fmtMb, fmtUptime, fmtDuration, fmtNum, now, isHttpUrl, qs } from '../util.js';
+import { h, icon, pill, stamp, modchip, modIcon, modName, displayName, gauge, relPast, relFuture, overdueFor, fmtAbs, fmtClock, fmtClockSec, fmtDateTime, fmtCountdown, fmtMb, fmtUptime, fmtDuration, fmtNum, now, isHttpUrl, qs } from '../util.js';
 import { api } from '../api.js';
 import { errorBlock, loadingBlock, emptyBlock, panelH, noteStrip, toast, searchBox } from '../components.js';
 import { navigate, state } from '../app.js';
@@ -135,7 +135,7 @@ export async function render(el, ctx) {
     const hasAvail = avail && avail.version && avail.version !== p.version;
     return h('div', { class: 'modrow' },
       modchip(p, { gold: t.kioskActivated && isKiosk }),
-      h('span', { class: 'mn' }, String(p.name || modName(p.id))),
+      h('span', { class: 'mn' }, displayName(p.id, p.name)),
       h('span', { class: 'ms' }, String(p.id)),
       h('span', { class: 'mv' }, `v${p.version || '—'}${hasAvail ? ` · 可用 ${avail.version}` : ''}`),
       h('span', { class: 'mp' }, pluginPill(p)),
@@ -230,7 +230,7 @@ export async function render(el, ctx) {
       }, p.enabled ? '停用' : '启用'));
       return h('tr', {},
         h('td', { class: 'cell-main' },
-          modchip(p, { gold: t.kioskActivated && isKiosk }), h('b', {}, String(p.name || modName(p.id))), h('div', { class: 'cell-id mono' }, String(p.id))),
+          modchip(p, { gold: t.kioskActivated && isKiosk }), h('b', {}, displayName(p.id, p.name)), h('div', { class: 'cell-id mono' }, String(p.id))),
         h('td', { class: 't-num mono' }, `${p.version || '—'}${hasAvail ? ` · 可用 ${avail.version}` : ` · ${p.version || '—'}`}`),
         h('td', {}, pluginPill(p), t.kioskActivated && isKiosk ? h('span', { class: 'pill warn', style: 'margin-left:5px' }, '已激活') : null),
         h('td', { style: p.lastError ? 'color:var(--red)' : 'color:var(--faint)' }, p.lastError ? String(p.lastError) : '—'),
@@ -259,7 +259,7 @@ export async function render(el, ctx) {
     const isKiosk = p.id === 'fan.summer.webkiosk';
     return h('tr', {},
       h('td', { class: 'cell-main' },
-        h('b', {}, String(p.name || modName(p.id))),
+        h('b', {}, displayName(p.id, p.name)),
         h('div', { class: 'cell-id' }, `${p.id}${avail?.size != null ? ` · ${fmtMb(avail.size)}` : ''}`)),
       h('td', { class: 't-num mono' }, String(p.version || '—')),
       h('td', { class: 't-num mono' }, avail?.version ? String(avail.version) : '—'),
@@ -417,7 +417,11 @@ export async function render(el, ctx) {
 
     const rowFor = (scope, pluginId, key, value) => {
       const dotted = pluginId ? `plugins.${pluginId}.${key}` : `platform.${key}`;
-      const st = states[dotted] || (locksNew.has(dotted) ? 'locked' : 'default');
+      // The terminal reports platform keys BARE in status.settings ({"logLevel":"local"})
+      // while plugin keys are dotted (plugins.<id>.<key>) — match both, or every pill
+      // would degrade to 默认 and a locked key would look unlocked on the terminal.
+      const reported = pluginId ? states[dotted] : (states[key] ?? states[dotted]);
+      const st = reported || (locksNew.has(dotted) ? 'locked' : 'default');
       const original = value;
       const pillEl = h('span', { class: 'st' });
       const paintPill = () => {
@@ -855,7 +859,8 @@ const CMD_NAMES = {
   'kiosk.navigate': '跳转网址',
   'kiosk.setZoom': '设置缩放',
   'kiosk.retryEnter': '重试进入步骤',
-  'update.apply': (c) => `更新${c.params?.target === 'app' ? '应用' : '插件'}${c.params?.version ? ` ${c.params.version}` : ''}`,
+  // §5.4: update.apply is always an APP update (params carry packageId/platform/arch; the legacy params.target no longer exists).
+  'update.apply': (c) => `更新应用${c.params?.version ? ` ${c.params.version}` : ''}`,
 };
 export function cmdLabel(c) {
   const f = CMD_NAMES[c.type];

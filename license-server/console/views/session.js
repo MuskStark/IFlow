@@ -69,6 +69,10 @@ export async function render(el, ctx) {
   const app = status.app || {};
   const plugins = status.plugins || [];
   const kiosk = (term.kioskActivated && status.kiosk) ? status.kiosk : null;
+  // The kiosk-capable webkiosk module: open is queueable even while no kiosk block is
+  // live (a stopped kiosk can never report one), the other kiosk ops still need it.
+  const webkioskModule = plugins.find((p) => p.id === 'fan.summer.webkiosk');
+  const kioskCapable = !!(webkioskModule && webkioskModule.enabled);
   const n = now();
 
   // 会话元数据：契约端点 → 终端内嵌 session 对象 → mock 的平铺字段 → 本页缓存
@@ -301,8 +305,8 @@ export async function render(el, ctx) {
 
     midWrap.append(generic);
 
-    if (term.kioskActivated) {
-      let urlInp, zoomSel, ctrlCard;
+    if (kioskCapable) {
+      let urlInp, openUrlInp, zoomSel, ctrlCard;
       midWrap.append(
         h('div', { class: 'cap-line' },
           modchip({ id: 'fan.summer.webkiosk' }, { gold: true }), '模块指令 · 网页大屏'),
@@ -321,15 +325,23 @@ export async function render(el, ctx) {
           ctrlCard = cmdCard({
             title: '大屏控制', ic: 'i-play',
             extraCtl: h('div', { class: 'row2', style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px' },
-              h('button', {
-                class: 'btn btn-ghost btn-sm',
-                onclick: () => confirmKiosk('kiosk.open', {}, '启动大屏'),
-              }, '启动大屏'),
+              h('div', { style: 'display:grid;gap:4px' },
+                openUrlInp = h('input', { class: 'inp', value: kiosk?.url ? String(kiosk.url) : 'https://', 'aria-label': '启动大屏网址', placeholder: 'https://' }),
+                h('button', {
+                  class: 'btn btn-ghost btn-sm',
+                  onclick: () => {
+                    const u = openUrlInp.value.trim();
+                    if (!isHttpUrl(u)) { toast('网址必须以 http:// 或 https:// 开头', 'err'); return; }
+                    confirmKiosk('kiosk.open', { url: u }, '启动大屏');
+                  },
+                }, '启动大屏')),
               h('button', {
                 class: 'btn btn-ghost btn-sm',
                 onclick: () => confirmKiosk('kiosk.close', {}, '停止大屏'),
               }, icon('i-stop', 'ic ic-s'), '停止大屏')),
-            desc: '停止后终端保持联系周期，仅大屏窗口退出。',
+            desc: kioskCapable && !term.kioskActivated
+              ? '大屏未运行：填入网址启动。停止后终端保持联系周期，仅大屏窗口退出。'
+              : '停止后终端保持联系周期，仅大屏窗口退出。',
             noMain: true,
           }),
           cmdCard({
@@ -455,10 +467,25 @@ export async function render(el, ctx) {
   }
 
   /* ── 轮询 ── */
+  // 会话接入后才存在的实时通道：2 秒日志轮询 + 5 秒指令回执刷新。
+  // 页面以「等待接入」形态打开（发起会话后的正常路径）时 sessState 仍为
+  // requested —— 只有状态翻转或直接以 active 打开时注册一次；否则指令状态
+  // 胶囊永远停在「已排队 · 待送达」、日志流不再自动刷新。
+  let liveTimersOn = false;
+  function ensureLiveTimers() {
+    if (liveTimersOn || sessState !== 'active') return;
+    liveTimersOn = true;
+    ctx.interval(() => {
+      if (document.visibilityState !== 'visible') return;
+      fetchLogs();
+    }, 2000);
+    ctx.interval(refreshCmdAcks, 5000);
+  }
+
   paintHead();
   paintLeft();
   if (sessState === 'requested') { paintWaiting(); fetchLogs(true); }
-  else { paintCmds(); buildLogPanel(); fetchLogs(true); }
+  else { paintCmds(); buildLogPanel(); fetchLogs(true); ensureLiveTimers(); }
 
   let lastPaintedState = sessState;
   ctx.interval(async () => {
@@ -488,7 +515,7 @@ export async function render(el, ctx) {
       if (sessState !== lastPaintedState) {
         lastPaintedState = sessState;
         paintHead();
-        if (sessState === 'active') { paintCmds(); if (!logBuilt) buildLogPanel(); fetchLogs(true); }
+        if (sessState === 'active') { paintCmds(); if (!logBuilt) buildLogPanel(); fetchLogs(true); ensureLiveTimers(); }
         else paintWaiting();
       } else {
         paintHead();
@@ -497,13 +524,7 @@ export async function render(el, ctx) {
     } catch { /* 忽略单次失败 */ }
   }, 5000);
 
-  if (sessState === 'active') {
-    ctx.interval(() => {
-      if (document.visibilityState !== 'visible') return;
-      fetchLogs();
-    }, 2000);
-    ctx.interval(refreshCmdAcks, 5000);
-  }
+  ensureLiveTimers();
 
   // 会话倒计时每秒刷新
   ctx.interval(() => {

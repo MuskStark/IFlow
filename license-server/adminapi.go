@@ -958,8 +958,15 @@ func validateCommandParams(typ string, params json.RawMessage, t *Terminal, pack
 	if p == nil {
 		p = map[string]any{}
 	}
-	if kioskCommandTypes[typ] && !t.status().kioskActive() {
+	if kioskCommandTypes[typ] && typ != "kiosk.open" && !t.status().kioskActive() {
 		return http.StatusConflict, []string{"kiosk-required", "kiosk commands may only be queued for terminals reporting a kiosk block"}
+	}
+	// kiosk.open is the ENTRY point: a stopped (or never-started) kiosk can never report a
+	// live block, so gating open on kioskActive would make remote (re-)start impossible.
+	// It only needs the webkiosk module present and enabled on the terminal; the broker
+	// refuses start requests on terminals without a desktop shell.
+	if typ == "kiosk.open" && !terminalKioskCapable(t) {
+		return http.StatusConflict, []string{"kiosk-required", "kiosk.open requires the fan.summer.webkiosk module enabled on the terminal"}
 	}
 	switch typ {
 	case "logging.setLevel":
@@ -1043,6 +1050,21 @@ func validateCommandParams(typ string, params json.RawMessage, t *Terminal, pack
 		}
 	}
 	return 0, nil
+}
+
+// terminalKioskCapable reports whether the terminal's last check-in reports the
+// webkiosk module installed AND enabled — the minimal precondition for kiosk.open.
+func terminalKioskCapable(t *Terminal) bool {
+	v := t.status()
+	if v == nil {
+		return false
+	}
+	for _, p := range v.Plugins {
+		if p.ID == "fan.summer.webkiosk" {
+			return p.Enabled
+		}
+	}
+	return false
 }
 
 // installCommandFields checks the params shared by plugin.install and

@@ -1,5 +1,5 @@
 // 总览 — GET /api/admin/overview（+ 终端首页用于联系新鲜度桶、维护会话卡）。
-import { h, icon, pill, stamp, modchip, modIcon, modName, gauge, relPast, fmtAbs, now, fmtNum, fmtDateTime } from '../util.js';
+import { h, icon, pill, stamp, modchip, modIcon, modName, displayName, gauge, relPast, fmtAbs, now, fmtNum, fmtDateTime } from '../util.js';
 import { api } from '../api.js';
 import { errorBlock, loadingBlock, panelH, noteStrip } from '../components.js';
 import { state } from '../app.js';
@@ -177,7 +177,7 @@ export async function render(el, ctx) {
     const isKiosk = m.id === 'fan.summer.webkiosk';
     return h('div', { class: 'modrow' },
       modchip({ id: m.id, name: m.name, state: m.errors > 0 ? 'error' : 'ok' }, { gold: isKiosk }),
-      h('span', { class: 'mn' }, m.name || modName(m.id)),
+      h('span', { class: 'mn' }, displayName(m.id, m.name)),
       h('span', { class: 'ms' }, String(m.id).split('.').pop()),
       h('span', { class: 'mv num' },
         `${fmtNum(m.installed)} 台`,

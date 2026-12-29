@@ -27,6 +27,7 @@ const SKIP_REASON_CN = {
   'no-checkin': '终端从未上报版本',
 };
 const ACK_ERR_CN = {
+  'failed': '失败',
   'manual-required': '需人工处理',
   'unsupported-by-shell': '终端环境不支持',
   'not-newer': '版本不比终端新',
@@ -218,6 +219,13 @@ export async function render(el, ctx) {
     }
     let chosen = pkgList.find((p) => p.id === (prePackageId || pkg?.id)) || pkgList[0] || null;
     if (!chosen) { toast('包库为空，请先上传包', 'err'); return; }
+    // 目标清单（终端/分组）只在 ?new=1 进入时预取 —— 从包库行的「分发」按钮或
+    // 工具栏「新建分发任务」打开时还没有这份清单，第二步会在 terms.items 上
+    // 直接抛 TypeError（真实环境复现：向导卡死在第一步，控制台报错）。此处补取。
+    if (!groups || !terms) {
+      groups = await api.get('/api/admin/groups').catch(() => ({ items: [] }));
+      terms = await api.get('/api/admin/terminals?page=1&pageSize=200').catch(() => ({ items: [] }));
+    }
 
     let mode = 'devices'; // devices | groups | versions
     const selDevices = new Set(preDevices);
@@ -495,7 +503,7 @@ export async function render(el, ctx) {
     downloading: ['go', 'i-download', (x) => `${x.name || x.deviceId} · 下载中 ${x.progress != null ? Math.round(x.progress * 100) + '%' : ''}`],
     pending: ['', '', (x) => `${x.name || x.deviceId} · 待送达`],
     'not-eligible': ['', 'i-warn', (x) => `${x.name || x.deviceId} · 不符合条件${x.detail ? ' · ' + detailCN(x.detail) : ''}`],
-    failed: ['err', 'i-x', (x) => `${x.name || x.deviceId} · 失败${detailSuffix(x)}`],
+    failed: ['err', 'i-x', (x) => `${x.name || x.deviceId} · 失败${detailSuffix(x, '失败')}`],
     manual: ['man', 'i-warn', (x) => `${x.name || x.deviceId} · 需人工处理${detailSuffix(x, '需人工处理')}`],
     expired: ['err', 'i-clock', (x) => `${x.name || x.deviceId} · 已过期`],
   };

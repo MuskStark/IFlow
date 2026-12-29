@@ -1,6 +1,6 @@
 // 终端列表 — GET /api/admin/terminals?group=&q=&state=&module=&page=&pageSize=
 // 分组栏 GET /api/admin/groups；行内重命名 PATCH；批量操作逐台下发指令。
-import { h, icon, pill, stamp, modchip, relPast, relFuture, overdueFor, fmtAbs, fmtClock, fmtNum, now, debounce, qs } from '../util.js';
+import { h, icon, pill, stamp, modchip, displayName, relPast, relFuture, overdueFor, fmtAbs, fmtClock, fmtNum, now, debounce, qs } from '../util.js';
 import { api } from '../api.js';
 import { errorBlock, loadingBlock, emptyBlock, panelH, noteStrip, toast, searchBox } from '../components.js';
 import { state, navigate } from '../app.js';
@@ -112,7 +112,12 @@ export async function render(el, ctx) {
     let doc;
     try { doc = await api.get('/api/admin/settings/defaults'); } catch (e) { announce(`读取默认设置失败：${e.message}`, 'err'); return; }
     const cmds = [];
-    for (const [k, v] of Object.entries(doc.platform || {})) cmds.push({ type: 'settings.apply', params: { scope: 'platform', key: k, value: v } });
+    // Only the terminal-applied platform vocabulary; anything else acks unknown-key.
+    const APPLIED_PLATFORM_KEYS = new Set(['logLevel', 'checkIntervalSeconds', 'autoStart']);
+    for (const [k, v] of Object.entries(doc.platform || {})) {
+      if (!APPLIED_PLATFORM_KEYS.has(k)) continue;
+      cmds.push({ type: 'settings.apply', params: { scope: 'platform', key: k, value: v } });
+    }
     for (const [pid, kv] of Object.entries(doc.plugins || {})) {
       for (const [k, v] of Object.entries(kv || {})) cmds.push({ type: 'settings.apply', params: { scope: 'plugins', pluginId: pid, key: k, value: v } });
     }
@@ -314,7 +319,7 @@ export async function render(el, ctx) {
   const search = searchBox('搜索名称或设备号，如 FY-A3107', filters.q, debounce((v) => { filters.q = v; filters.page = 1; pushUrl(true); ctx.rerender(); }, 400), { min: '220px' });
   const modSel = h('select', { class: 'inp', style: 'height:32px;width:130px;font-size:12.5px', 'aria-label': '按模块筛选' },
     h('option', { value: '' }, '全部模块'),
-    modList.map((m) => h('option', { value: m.id, selected: filters.module === m.id ? true : null }, m.name || m.id)));
+    modList.map((m) => h('option', { value: m.id, selected: filters.module === m.id ? true : null }, displayName(m.id, m.name))));
   modSel.addEventListener('change', () => { filters.module = modSel.value; filters.page = 1; pushUrl(true); ctx.rerender(); });
 
   /* ── 分组栏 ── */

@@ -124,7 +124,7 @@ func checkinBody(deviceID string) map[string]any {
 			"os": "UOS 22", "arch": "x86_64", "installType": "user-dir", "appVersion": "4.0.8",
 		},
 		"status": map[string]any{
-			"app": map[string]any{"state": "running", "backendHealth": "ok", "errors24h": 0},
+			"app": map[string]any{"state": "running", "backendHealth": "ok", "backendHealthMs": 168, "uptimeSeconds": 93120, "errors24h": 0},
 			"plugins": []map[string]any{
 				{"id": "fan.summer.excel", "name": "Excel", "version": "4.0.8", "enabled": true, "state": "ok"},
 			},
@@ -421,6 +421,18 @@ func TestCheckinRegistersTerminalAndGrantRecordsSighting(t *testing.T) {
 		t.Fatalf("kiosk/overdue flags wrong: %+v", terminal)
 	}
 
+	// processCheckin must store the status block verbatim, so the detail view (and the
+	// console's 后端健康/运行时长 gauges) see exactly the reported backend health and
+	// uptime — not derived or dropped fields.
+	stored := h.adminJSON(t, "GET", "/api/admin/terminals/"+device, nil, cookie)["status"].(map[string]any)
+	app := stored["app"].(map[string]any)
+	if app["state"] != "running" || app["backendHealth"] != "ok" || app["backendHealthMs"] != float64(168) {
+		t.Fatalf("status.app health fields not stored verbatim: %+v", app)
+	}
+	if app["uptimeSeconds"] != float64(93120) {
+		t.Fatalf("status.app.uptimeSeconds not stored: %+v", app)
+	}
+
 	// A grant contact (clientId = deviceId) advances lastSeenAt without inventing status.
 	h.advance(2 * time.Hour)
 	before := int64(h.adminJSON(t, "GET", "/api/admin/terminals/"+device, nil, cookie)["lastSeenAt"].(float64))
@@ -640,13 +652,49 @@ func TestKioskCommandGating(t *testing.T) {
 	}
 }
 
+// The kiosk.open entry point must be queueable while the kiosk is NOT running: the
+// terminal only reports a live kiosk block after something opened one, so gating open on
+// kioskActive made a stopped kiosk impossible to re-open remotely (observed live).
+func TestKioskOpenAllowedForWebkioskCapableTerminal(t *testing.T) {
+	h := newFleetHarness(t)
+	device := strings.Repeat("14", 64)
+	cookie := h.setupAdmin(t)
+	body := checkinBody(device)
+	body["status"].(map[string]any)["plugins"] = append(
+		body["status"].(map[string]any)["plugins"].([]map[string]any),
+		map[string]any{"id": "fan.summer.webkiosk", "name": "Web Kiosk", "version": "4.0.8", "enabled": true, "state": "ok"})
+	h.doCheckin(t, device, body) // webkiosk enabled, kiosk block null
+
+	// kiosk.open with a valid url → queued (the other kiosk ops still require a live kiosk).
+	queued := h.adminJSON(t, "POST", "/api/admin/terminals/"+device+"/commands",
+		map[string]any{"type": "kiosk.open", "params": map[string]any{"url": "https://kiosk.example/"}}, cookie)
+	if queued["command"].(map[string]any)["state"] != commandStateQueued {
+		t.Fatalf("kiosk.open not queued for a webkiosk-capable terminal: %+v", queued)
+	}
+	if resp := h.adminRequest(t, "POST", "/api/admin/terminals/"+device+"/commands",
+		map[string]any{"type": "kiosk.reload", "params": map[string]any{"reason": "manual"}}, cookie, true); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("kiosk.reload without a live kiosk status = %d, want 409", resp.StatusCode)
+	}
+	// A terminal without the webkiosk module cannot even kiosk.open.
+	other := strings.Repeat("15", 64)
+	h.doCheckin(t, other, checkinBody(other))
+	if resp := h.adminRequest(t, "POST", "/api/admin/terminals/"+other+"/commands",
+		map[string]any{"type": "kiosk.open", "params": map[string]any{"url": "https://kiosk.example/"}}, cookie, true); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("kiosk.open without the webkiosk module status = %d, want 409", resp.StatusCode)
+	}
+}
+
 func TestCommandParamValidation(t *testing.T) {
 	h := newFleetHarness(t)
 	device := strings.Repeat("12", 64)
 	cookie := h.setupAdmin(t)
 	// Activate the kiosk so kiosk.* params reach their validators (the 409 gate for
-	// non-kiosk terminals is covered by TestKioskCommandGating).
+	// non-kiosk terminals is covered by TestKioskCommandGating). kiosk.open additionally
+	// needs the webkiosk module enabled (the remote-start entry point).
 	body := checkinBody(device)
+	body["status"].(map[string]any)["plugins"] = append(
+		body["status"].(map[string]any)["plugins"].([]map[string]any),
+		map[string]any{"id": "fan.summer.webkiosk", "name": "Web Kiosk", "version": "4.0.8", "enabled": true, "state": "ok"})
 	body["status"].(map[string]any)["kiosk"] = map[string]any{"state": "running", "url": "https://kiosk.example/"}
 	h.doCheckin(t, device, body)
 

@@ -268,7 +268,8 @@ export function extractLocalLinuxPortableZip(zipPath: string): string {
  *       `<app>.previous-<timestamp>` rollback copy, new tree in place, restore on failure,
  *   (d) relaunches `<appRoot>/fengyu-desktop --no-sandbox` detached — the session environment
  *       (DISPLAY/WAYLAND_DISPLAY/DBUS_SESSION_BUS_ADDRESS/XDG_RUNTIME_DIR) is inherited from
- *       the app because the main process spawns this script with its own env,
+ *       the app because the main process spawns this script with its own env — then polls
+ *       /proc for the new executable for up to ~20 s before declaring the launch failed,
  *   (e) on any failure restores the previous tree and relaunches it,
  * logging every step to `<runtimeRoot>/logs/update.log` — the same file the main-process
  * stages wrote, so one file reconstructs the whole update.
@@ -389,11 +390,22 @@ export function armLinuxPortableUpdate(extractDir: string): void {
     '}',
     'log "[replace] relaunching $EXE"',
     'relaunch "$EXE"',
-    'sleep 3',
+    // Give the new binary time to exec before declaring the update failed: the exe
+    // link appears in /proc at execve, but on a thrashing cold disk that can take far
+    // longer than a single fixed sleep — and the failure path is DESTRUCTIVE (rm -rf
+    // of the new tree + rollback), so a racing false negative would roll back a good
+    // update. Poll up to ~20 s (POSIX sh; no bashisms).
+    '# The exe link appears at execve; a slow cold start must not trip the rollback.',
     'launched=0',
-    'for proc in /proc/[0-9]*; do',
-    '  exe_link="$(readlink "$proc/exe" 2>/dev/null)" || continue',
-    '  if [ "$exe_link" = "$EXE" ]; then launched=1; break; fi',
+    'probe=0',
+    'while [ "$probe" -lt 20 ]; do',
+    '  for proc in /proc/[0-9]*; do',
+    '    exe_link="$(readlink "$proc/exe" 2>/dev/null)" || continue',
+    '    if [ "$exe_link" = "$EXE" ]; then launched=1; break; fi',
+    '  done',
+    '  if [ "$launched" -eq 1 ]; then break; fi',
+    '  probe=$((probe+1))',
+    '  sleep 1',
     'done',
     'if [ "$launched" -eq 1 ]; then',
     '  log "[replace] new version is running"',

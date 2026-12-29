@@ -722,6 +722,29 @@ func TestAuditRedactionAndCommandAcks(t *testing.T) {
 	}
 }
 
+// Composite password-ish keys (loginPwd inside the defaults doc) must be redacted in
+// the audit too — the exact-match table missed them (observed live: defaults.update
+// wrote the webkiosk loginPwd verbatim into audit.jsonl).
+func TestAuditRedactsCompositePasswordKeys(t *testing.T) {
+	h := newFleetHarness(t)
+	cookie := h.setupAdmin(t)
+	h.adminJSON(t, "PUT", "/api/admin/settings/defaults", map[string]any{
+		"platform": map[string]any{"logLevel": "WARN"},
+		"plugins": map[string]any{
+			"fan.summer.webkiosk": map[string]any{"loginPwd": "hunter2", "refreshMin": "5", "keyId": "k1"},
+		},
+		"locks": []string{"platform.logLevel"},
+	}, cookie)
+	entries := h.adminJSON(t, "GET", "/api/admin/audit?pageSize=50", nil, cookie)["items"].([]any)
+	raw, _ := json.Marshal(entries)
+	if strings.Contains(string(raw), "hunter2") {
+		t.Fatalf("audit leaked a composite password key: %s", raw)
+	}
+	if !strings.Contains(string(raw), "keyId") {
+		t.Fatalf("keyId is an identifier and must stay visible: %s", raw)
+	}
+}
+
 // ---- grants / bans endpoints ----
 
 func TestGrantsAndBansAdminEndpoints(t *testing.T) {

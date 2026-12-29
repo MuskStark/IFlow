@@ -41,9 +41,16 @@ export async function render(el, ctx) {
     } catch (err2) {
       btn.disabled = false;
       btn.textContent = '登 录';
+      // 面向操作者的文案必须是中文：契约内常见的登录失败码映射为固定中文，
+      // 绝不让服务器的英文 message 直接冒到页面上（未知码兜底为通用提示）。
+      const CN = {
+        'invalid-credentials': '账号或密码不正确，请重试。',
+        'rate-limited': '尝试次数过多，账号已临时锁定，请稍后再试。',
+        'network': '无法连接云控服务器，请检查网络与服务器地址。',
+      };
       const msg = err2.status === 429
-        ? `${err2.message} 连续 5 次登录失败将锁定账号 15 分钟。`
-        : err2.message;
+        ? `${CN['rate-limited']} 连续 5 次登录失败将锁定账号 15 分钟。`
+        : (CN[err2.code] || '登录失败，请稍后再试。');
       errBox.append(h('div', { class: 'note-strip red' }, icon('i-warn'), h('span', {}, msg)));
       if (err2.status === 429) {
         lockNote.hidden = false;

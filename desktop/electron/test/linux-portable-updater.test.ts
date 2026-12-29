@@ -404,6 +404,31 @@ describe('armLinuxPortableUpdate / releaseLinuxPortableUpdate — replace-script
     expect(goCall![0]).toBe('/home/u/iFlow/fengyu-portable-update.go')
   })
 
+  it('launch verification polls ~20s before the destructive rollback (slow-exec false negative)', async () => {
+    // A single fixed sleep then one /proc scan would roll back (rm -rf the new tree +
+    // restore the previous one) whenever a cold/thrashing disk delays execve past the
+    // window — destroying a GOOD update. The script must poll instead.
+    const { armLinuxPortableUpdate } = await import('../src/updater/linux-portable-updater')
+    armLinuxPortableUpdate(STAGING)
+    const fs = await import('node:fs')
+    const script = ((fs.writeFileSync as ReturnType<typeof vi.fn>).mock.calls as [string, string][]).find(
+      ([p]) => String(p).endsWith('fengyu-portable-update.sh'),
+    )![1]
+
+    expect(script).toContain('launched=0')
+    expect(script).toContain('probe=0')
+    expect(script).toContain('while [ "$probe" -lt 20 ]; do')
+    expect(script).toContain('  if [ "$launched" -eq 1 ]; then break; fi')
+    expect(script).toContain('  probe=$((probe+1))')
+    expect(script).toContain('  sleep 1')
+    // The rollback branch still runs only after the poll found nothing.
+    expect(script.indexOf('while [ "$probe" -lt 20 ]; do')).toBeLessThan(
+      script.indexOf('restoring the previous tree'),
+    )
+    // Portable sh only: no bashism in the new loop.
+    expect(script).not.toMatch(/\blocal\b|head -n -1|\[\[|== "$\{/)
+  })
+
   it('single-quote-escapes every interpolated path in the generated script', async () => {
     // A path with a raw ' would terminate the single-quoted sh assignment and inject the
     // remainder as shell code — every path must go through the POSIX escape helper.

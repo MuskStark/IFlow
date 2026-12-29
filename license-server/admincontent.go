@@ -1042,8 +1042,17 @@ func banViewOf(entry banEntry) map[string]any {
 		"ip":          kind(ipPattern),
 		"reason":      entry.Note,
 		"createdAt":   createdAt,
-		"createdBy":   "operator",
+		"createdBy":   createdBy(entry),
 	}
+}
+
+// createdBy names who created a ban: the console admin username when known;
+// entries created by the `ban` CLI predate the field and fall back to "operator".
+func createdBy(entry banEntry) string {
+	if strings.TrimSpace(entry.Author) != "" {
+		return entry.Author
+	}
+	return "operator"
 }
 
 func readBansFileForAdmin(path string) ([]banEntry, error) {
@@ -1082,7 +1091,7 @@ func (f *FleetState) handleBanCreate(w http.ResponseWriter, r *http.Request, use
 		writeAdminError(w, http.StatusConflict, "bans-disabled", "ban list is disabled on this server")
 		return
 	}
-	entry := banEntry{Code: code, Time: f.now().UTC(), Note: strings.TrimSpace(req.Reason)}
+	entry := banEntry{Code: code, Time: f.now().UTC(), Note: strings.TrimSpace(req.Reason), Author: user}
 	if err := appendBan(f.bansPath, entry); err != nil {
 		writeAdminError(w, http.StatusInternalServerError, "internal", "cannot write ban list")
 		return

@@ -21,9 +21,10 @@ import (
 // refuses (403) any request whose machine/client/IP matches an entry. Ban files contain
 // caller-adjacent identifiers — keep them private to the operator (mode 0600).
 type banEntry struct {
-	Code string    `json:"code"`
-	Time time.Time `json:"ts"`
-	Note string    `json:"note,omitempty"`
+	Code   string    `json:"code"`
+	Time   time.Time `json:"ts"`
+	Note   string    `json:"note,omitempty"`
+	Author string    `json:"by,omitempty"` // console admin username (CLI bans leave it empty)
 }
 
 // Identity tokens accepted in the ban list: hex ids, UUIDs, dotted IPs.

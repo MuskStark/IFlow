@@ -7,13 +7,12 @@ import { editorFor, settingsLabel } from './terminal-detail.js';
 
 export const title = '默认设置';
 
+// Only keys the TERMINAL actually applies (FleetDefaults platform vocabulary). lang/
+// theme/channel/autoUpdate were offered before but every terminal acked them
+// unknown-key — offering them again would be dead UI.
 const PLATFORM_KEYS = [
-  ['lang', '简体中文'],
-  ['theme', '跟随系统'],
   ['logLevel', 'INFO'],
   ['checkIntervalSeconds', 3600],
-  ['channel', '稳定版'],
-  ['autoUpdate', true],
   ['autoStart', true],
 ];
 const WEBBOARD_KEYS = [
@@ -29,6 +28,9 @@ const WEBBOARD_KEYS = [
   ['showExitButton', false],
 ];
 const WEBBOARD_ID = 'fan.summer.webkiosk';
+// NOTE: the terminal merges plugin defaults into <pluginData>/<id>/cloud-defaults.json;
+// the webkiosk plugin does not consume that file yet (documented as a later task in
+// fleet-protocol.md §2.4), so these values are staged, not applied today.
 
 export async function render(el, ctx) {
   document.title = '默认设置 · iFlow 智流平台 云控中心';

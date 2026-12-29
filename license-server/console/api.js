@@ -43,8 +43,14 @@ async function request(method, path, body, opts = {}) {
     if (path.startsWith('/api/admin/password')) {
       throw new ApiError(401, 'invalid-credentials', '当前密码不正确，请重试。');
     }
-    for (const fn of listeners.unauthorized) fn(path);
-    throw new ApiError(401, 'unauthorized', '登录状态已失效，请重新登录。');
+    // 被拒绝的「登录尝试」同样不是会话失效（§3）：登录接口的 401 若触发
+    // 未认证重渲染，会在 catch 把错误写进抽离的旧节点之前就把整个登录视图
+    // 重建 —— 操作者输入的账号与内联错误提示都会被清空（真实环境复现：
+    // 密码敲错后表单无故清空且无任何提示）。交给调用方按错误码渲染中文提示。
+    if (!path.startsWith('/api/admin/login')) {
+      for (const fn of listeners.unauthorized) fn(path);
+      throw new ApiError(401, 'unauthorized', '登录状态已失效，请重新登录。');
+    }
   }
   if (res.status === 429) {
     let code = 'rate-limited', msg = '尝试次数过多，账号已临时锁定，请稍后再试。';

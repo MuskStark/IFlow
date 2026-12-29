@@ -823,9 +823,25 @@ const server = http.createServer(async (req, res) => {
         const body = JSON.parse((await readBody(req)) || '{}');
         const KNOWN = new Set(['session.ack', 'app.restart', 'app.collectDiagnostics', 'logging.setLevel', 'settings.apply', 'plugin.setEnabled', 'plugin.install', 'kiosk.open', 'kiosk.close', 'kiosk.reload', 'kiosk.navigate', 'kiosk.setZoom', 'kiosk.retryEnter', 'update.apply']);
         if (!KNOWN.has(body.type)) { jerr(res, 400, 'unsupported-command', `未知指令类型: ${body.type}`); return; }
-        if (body.type?.startsWith('kiosk.') && !t.kioskActivated) {
-          jerr(res, 409, 'kiosk-not-activated', '该终端未激活网页大屏，不能下发大屏指令');
+        // Same gates as the real server (adminapi.go): kiosk.open only needs the webkiosk
+        // module enabled (the remote (re)start entry point); the other kiosk.* ops need a
+        // LIVE kiosk block; open/navigate need an absolute http(s) url; zoom 0.25..5.
+        if (body.type === 'kiosk.open') {
+          const mod = (t.modules || []).find((pl) => pl.id === 'fan.summer.webkiosk');
+          if (!mod) { jerr(res, 409, 'kiosk-required', 'kiosk.open requires the fan.summer.webkiosk module enabled on the terminal'); return; }
+          const u = String(body.params?.url || '');
+          if (!/^https?:\/\//.test(u)) { jerr(res, 400, 'bad-request', 'url must be an absolute http(s) URL'); return; }
+        } else if (body.type?.startsWith('kiosk.') && !t.kioskActivated) {
+          jerr(res, 409, 'kiosk-required', 'kiosk commands may only be queued for terminals reporting a kiosk block');
           return;
+        }
+        if (body.type === 'kiosk.navigate') {
+          const u = String(body.params?.url || '');
+          if (!/^https?:\/\//.test(u)) { jerr(res, 400, 'bad-request', 'url must be an absolute http(s) URL'); return; }
+        }
+        if (body.type === 'kiosk.setZoom') {
+          const f = Number(body.params?.factor);
+          if (!Number.isFinite(f) || f < 0.25 || f > 5) { jerr(res, 400, 'bad-request', 'factor must be a number in [0.25,5]'); return; }
         }
         // §5.4 参数形状（与 Go 服务器一致）。
         const INSTALL_FIELDS = {

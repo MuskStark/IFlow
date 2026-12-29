@@ -73,6 +73,17 @@ CHANGELOG.md instead.
   by `Bootstrap`), and a new build gate fails any sealed build whose remaining plain classes
   still reference vaulted license classes. Affects 4.0.8 and 4.0.9 APP mode (SETUP mode was
   never affected); the Windows portable and UOS artifacts are rebuilt with the fix.
+- **Fleet reliability fixes for real deployments (4.0.9 terminal packages rebuilt, version
+  unchanged).** The terminal agent signed every fleet request with the JVM-start timestamp, so
+  about 5 minutes after start the control center rejected each request as stale and the
+  terminal went permanently deaf until restart; every request is now signed with the current
+  clock. The agent now also reports real backend health in its check-in status, waits for the
+  official-plugin seeder before the first contact, stops wiping operator-set names and tags,
+  and forwards the shell-required kiosk open parameters — 远程启动大屏 now works for terminals
+  with the webkiosk plugin enabled. The matching admin-console fixes ship in the rebuilt
+  control-center exe (send the kiosk url when starting a stopped kiosk, label app updates, map
+  ack errors to Chinese, redact passwords in the audit). Old 4.0.9 terminal packages lose
+  contact with the control center about 5 minutes after start — redeploy the rebuilt packages.
 
 ## [4.0.8] — 2026-12-18
 
